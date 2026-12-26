@@ -19,9 +19,19 @@ import {
 import { listDirectory, readWorkspaceFile, validateProjectDirectory } from './files.js';
 import { AgentRunner, detectProviders } from './providers.js';
 import { TerminalManager } from './terminal.js';
+import {
+  createSessionRecord,
+  hashPassword,
+  normalizeEmail,
+  parseCookies,
+  toPublicUser,
+  validateSignup,
+  verifyPassword,
+} from './auth.js';
 import type {
   AppSettings,
   AppSnapshot,
+  AuthUser,
   Project,
   ProviderId,
   ProviderStatus,
@@ -49,6 +59,7 @@ const MIME_TYPES: Record<string, string> = {
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
   '.txt': 'text/plain; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
 };
 
 const store = new StateStore();
@@ -153,7 +164,47 @@ async function readBody(req: http.IncomingMessage): Promise<Record<string, unkno
   return JSON.parse(raw) as Record<string, unknown>;
 }
 
-function isAuthorized(req: http.IncomingMessage, url: URL): boolean {
+const SESSION_COOKIE = 'codedock_session';
+
+function extractSessionToken(req: http.IncomingMessage, url: URL): string {
+  const cookies = parseCookies(req.headers.cookie);
+  if (cookies[SESSION_COOKIE]) return cookies[SESSION_COOKIE];
+  const headerToken = req.headers['x-codedock-session'];
+  if (typeof headerToken === 'string' && headerToken.trim()) return headerToken.trim();
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    return authHeader.slice(7).trim();
+  }
+  const qToken = url.searchParams.get('session');
+  if (qToken) return qToken;
+  return '';
+}
+
+function getAuthenticatedUser(req: http.IncomingMessage, url: URL): AuthUser | null {
+  const token = extractSessionToken(req, url);
+  if (!token) return null;
+  const session = store.findSession(token);
+  if (!session) return null;
+  const user = store.findUserById(session.userId);
+  return user ? toPublicUser(user) : null;
+}
+
+function setSessionCookie(res: http.ServerResponse, token: string): void {
+  const maxAge = 30 * 24 * 60 * 60;
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`,
+  );
+}
+
+function clearSessionCookie(res: http.ServerResponse): void {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+  );
+}
+
+function isRemoteAllowed(req: http.IncomingMessage, url: URL): boolean {
   const settings = store.getSettings();
   const remoteIp = req.socket.remoteAddress ?? '';
   const isLocal =
@@ -174,12 +225,88 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   const method = req.method ?? 'GET';
   const p = url.pathname;
 
-  if (!isAuthorized(req, url)) {
+  if (!isRemoteAllowed(req, url)) {
     sendJson(res, 403, { error: 'Remote access denied. Enable it in Settings and pass a valid token.' });
     return;
   }
 
   try {
+    // Public auth endpoints
+    if (method === 'GET' && p === '/api/auth/me') {
+      const user = getAuthenticatedUser(req, url);
+      if (!user) {
+        sendJson(res, 401, {
+          error: 'Not signed in.',
+          hasAccounts: store.getUsers().length > 0,
+        });
+        return;
+      }
+      sendJson(res, 200, { user, token: extractSessionToken(req, url) });
+      return;
+    }
+
+    if (method === 'POST' && p === '/api/auth/signup') {
+      const body = await readBody(req);
+      const name = String(body.name ?? '').trim();
+      const email = normalizeEmail(String(body.email ?? ''));
+      const password = String(body.password ?? '');
+      const validationError = validateSignup(name, email, password);
+      if (validationError) {
+        sendJson(res, 400, { error: validationError });
+        return;
+      }
+      if (store.findUserByEmail(email)) {
+        sendJson(res, 409, { error: 'An account with this email already exists.' });
+        return;
+      }
+      const { hash, salt } = hashPassword(password);
+      const user = {
+        id: crypto.randomUUID(),
+        name,
+        email,
+        createdAt: new Date().toISOString(),
+        passwordHash: hash,
+        passwordSalt: salt,
+      };
+      store.addUser(user);
+      const session = createSessionRecord(user.id);
+      store.addSession(session);
+      setSessionCookie(res, session.token);
+      sendJson(res, 201, { user: toPublicUser(user), token: session.token });
+      return;
+    }
+
+    if (method === 'POST' && p === '/api/auth/login') {
+      const body = await readBody(req);
+      const email = normalizeEmail(String(body.email ?? ''));
+      const password = String(body.password ?? '');
+      const user = store.findUserByEmail(email);
+      if (!user || !verifyPassword(password, user)) {
+        sendJson(res, 401, { error: 'Invalid email or password.' });
+        return;
+      }
+      const session = createSessionRecord(user.id);
+      store.addSession(session);
+      setSessionCookie(res, session.token);
+      sendJson(res, 200, { user: toPublicUser(user), token: session.token });
+      return;
+    }
+
+    if (method === 'POST' && p === '/api/auth/logout') {
+      const token = extractSessionToken(req, url);
+      if (token) store.deleteSession(token);
+      clearSessionCookie(res);
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    // All workspace endpoints require an authenticated CodeDock account
+    const currentUser = getAuthenticatedUser(req, url);
+    if (!currentUser) {
+      sendJson(res, 401, { error: 'Authentication required. Please sign in to your CodeDock account.' });
+      return;
+    }
+
     if (method === 'GET' && p === '/api/snapshot') {
       sendJson(res, 200, makeSnapshot());
       return;
@@ -574,7 +701,7 @@ async function main(): Promise<void> {
   const wss = new WebSocketServer({ server, path: '/ws' });
   wss.on('connection', (ws, req) => {
     const url = new URL(req.url ?? '/ws', `http://${req.headers.host ?? '127.0.0.1'}`);
-    if (!isAuthorized(req, url)) {
+    if (!isRemoteAllowed(req, url) || !getAuthenticatedUser(req, url)) {
       ws.close(1008, 'Unauthorized');
       return;
     }

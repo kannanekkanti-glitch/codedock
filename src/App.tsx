@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 import { FileCode2, GitCompareArrows, Globe, TerminalSquare } from 'lucide-react';
-import { api, connectEvents } from './api';
+import { api, connectEvents, setSessionToken } from './api';
+import { cloudAuth } from './cloudAuth';
 import { DEMO_SNAPSHOT } from './demo';
+import { AuthScreen } from './components/AuthScreen';
+import { DownloadsModal, type BeforeInstallPromptEvent } from './components/DownloadsModal';
 import { Sidebar } from './components/Sidebar';
 import { ChatPanel } from './components/ChatPanel';
 import { DiffPanel } from './components/DiffPanel';
@@ -13,6 +16,7 @@ import { NewThreadModal } from './components/NewThreadModal';
 import type {
   AppSettings,
   AppSnapshot,
+  AuthUser,
   ProviderId,
   ServerEvent,
   ThreadMessage,
@@ -21,17 +25,22 @@ import type {
 type RightTab = 'diff' | 'files' | 'terminal' | 'preview';
 
 export function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [hasAccounts, setHasAccounts] = useState(false);
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
   const [connected, setConnected] = useState(false);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [rightPanelOpen, setRightPanelOpen] = useState(true);
   const [rightTab, setRightTab] = useState<RightTab>('diff');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [downloadsOpen, setDownloadsOpen] = useState(false);
   const [newThreadProjectId, setNewThreadProjectId] = useState<string | undefined | null>(null);
   const [diffRefresh, setDiffRefresh] = useState(0);
   const [termLogs, setTermLogs] = useState<Record<string, TerminalChunk[]>>({});
   const [termRunning, setTermRunning] = useState<Record<string, boolean>>({});
   const [demoMode, setDemoMode] = useState(false);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
 
   useEffect(() => {
     const token = new URLSearchParams(window.location.search).get('token');
@@ -39,11 +48,58 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const handler = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener('beforeinstallprompt', handler);
+    return () => window.removeEventListener('beforeinstallprompt', handler);
+  }, []);
+
+  useEffect(() => {
     const theme = snapshot?.settings.theme ?? 'dark';
     document.documentElement.classList.toggle('dark', theme === 'dark');
   }, [snapshot?.settings.theme]);
 
+  // Step 1: Check CodeDock authentication first (never expose workspace without login).
   useEffect(() => {
+    api
+      .authMe()
+      .then((res) => {
+        setDemoMode(false);
+        setSessionToken(res.token);
+        setUser(res.user);
+      })
+      .catch((err: Error & { status?: number; hasAccounts?: boolean }) => {
+        if (err.status === 401) {
+          setDemoMode(false);
+          setHasAccounts(Boolean(err.hasAccounts));
+          setUser(null);
+        } else {
+          // No local Node backend (e.g., hosted on Vercel): use browser-local CodeDock account.
+          setDemoMode(true);
+          setHasAccounts(cloudAuth.hasAccounts());
+          const existing = cloudAuth.getSession();
+          setUser(existing?.user ?? null);
+        }
+      })
+      .finally(() => setAuthReady(true));
+  }, []);
+
+  // Step 2: Once signed in, connect WebSocket and load workspace snapshot.
+  useEffect(() => {
+    if (!user) {
+      setSnapshot(null);
+      setConnected(false);
+      return;
+    }
+
+    if (demoMode) {
+      setSnapshot(DEMO_SNAPSHOT);
+      setActiveThreadId((prev) => prev ?? DEMO_SNAPSHOT.threads[0].id);
+      return;
+    }
+
     const applyEvent = (event: ServerEvent) => {
       if (event.type === 'snapshot') {
         setSnapshot(event.data);
@@ -148,19 +204,86 @@ export function App() {
     api
       .getSnapshot()
       .then((data) => {
-        setDemoMode(false);
         setSnapshot(data);
         setActiveThreadId((prev) => prev ?? data.threads[0]?.id ?? null);
       })
       .catch(() => {
-        // When hosted on Vercel without a local Node backend, show interactive Cloud Preview.
-        setDemoMode(true);
-        setSnapshot(DEMO_SNAPSHOT);
-        setActiveThreadId(DEMO_SNAPSHOT.threads[0].id);
+        setUser(null);
       });
 
     return disconnect;
-  }, []);
+  }, [user, demoMode]);
+
+  const handleInstallPwa = async () => {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    setInstallPrompt(null);
+  };
+
+  const handleLogin = async (email: string, password: string) => {
+    if (demoMode) {
+      const session = await cloudAuth.login(email, password);
+      setUser(session.user);
+      return;
+    }
+    const res = await api.login(email, password);
+    setSessionToken(res.token);
+    setUser(res.user);
+  };
+
+  const handleSignup = async (name: string, email: string, password: string) => {
+    if (demoMode) {
+      const session = await cloudAuth.signup(name, email, password);
+      setHasAccounts(true);
+      setUser(session.user);
+      return;
+    }
+    const res = await api.signup(name, email, password);
+    setSessionToken(res.token);
+    setHasAccounts(true);
+    setUser(res.user);
+  };
+
+  const handleLogout = async () => {
+    if (demoMode) {
+      cloudAuth.logout();
+    } else {
+      await api.logout().catch(() => undefined);
+      setSessionToken(null);
+    }
+    setUser(null);
+    setSnapshot(null);
+    setActiveThreadId(null);
+  };
+
+  if (!authReady) {
+    return (
+      <div className="flex h-full items-center justify-center bg-zinc-950 text-xs text-zinc-400">
+        Checking CodeDock session…
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <>
+        <AuthScreen
+          demoMode={demoMode}
+          defaultMode={hasAccounts ? 'login' : 'signup'}
+          onLogin={handleLogin}
+          onSignup={handleSignup}
+          onOpenDownloads={() => setDownloadsOpen(true)}
+        />
+        {downloadsOpen && (
+          <DownloadsModal
+            onClose={() => setDownloadsOpen(false)}
+            installPrompt={installPrompt}
+            onInstallPwa={handleInstallPwa}
+          />
+        )}
+      </>
+    );
+  }
 
   if (!snapshot) {
     return (
@@ -198,9 +321,11 @@ export function App() {
         activeThreadId={activeThreadId}
         connected={connected}
         demoMode={demoMode}
+        user={user}
         onSelectThread={setActiveThreadId}
         onOpenNewThread={(pid) => setNewThreadProjectId(pid ?? snapshot.projects[0]?.id ?? '')}
         onAddProject={async (folderPath) => {
+          if (demoMode) return;
           const res = await api.addProject(folderPath);
           setSnapshot((prev) => {
             if (!prev) return prev;
@@ -211,9 +336,15 @@ export function App() {
             };
           });
         }}
-        onDeleteProject={(id) => void api.deleteProject(id)}
-        onDeleteThread={(id) => void api.deleteThread(id)}
+        onDeleteProject={(id) => {
+          if (!demoMode) void api.deleteProject(id);
+        }}
+        onDeleteThread={(id) => {
+          if (!demoMode) void api.deleteThread(id);
+        }}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenDownloads={() => setDownloadsOpen(true)}
+        onLogout={() => void handleLogout()}
       />
 
       <ChatPanel
@@ -239,7 +370,7 @@ export function App() {
               id: `a-${Date.now() + 1}`,
               threadId: activeThread.id,
               role: 'assistant',
-              content: `[Cloud Preview] Received prompt for ${providerId}:\n> ${prompt}\n\nTo execute this against real local files & CLIs (Claude Code, Gemini CLI, Codex, Antigravity), run CodeDock locally with \`npm start\`.`,
+              content: `[Cloud Preview] Received prompt for ${providerId}:\n> ${prompt}\n\nSigned in as ${user.email}. Run CodeDock locally (\`npm start\`) to execute real local CLIs (Claude Code, Gemini CLI, Codex, Antigravity).`,
               providerId,
               createdAt: now,
               exitCode: 0,
@@ -261,7 +392,7 @@ export function App() {
           await api.sendPrompt(activeThread.id, prompt, providerId);
         }}
         onStop={async () => {
-          if (!activeThread) return;
+          if (!activeThread || demoMode) return;
           await api.stopThread(activeThread.id);
         }}
         onChangeProvider={(providerId: ProviderId) => {
@@ -282,7 +413,7 @@ export function App() {
           void api.updateThread(activeThread.id, { providerId });
         }}
         onRestoreCheckpoint={async (cpId) => {
-          if (!activeThread) return;
+          if (!activeThread || demoMode) return;
           await api.restoreCheckpoint(activeThread.id, cpId);
           setDiffRefresh((n) => n + 1);
         }}
@@ -319,7 +450,9 @@ export function App() {
           </div>
 
           <div className="min-h-0 flex-1">
-            {rightTab === 'diff' && <DiffPanel cwd={activeCwd} refreshSignal={diffRefresh} demoMode={demoMode} />}
+            {rightTab === 'diff' && (
+              <DiffPanel cwd={activeCwd} refreshSignal={diffRefresh} demoMode={demoMode} />
+            )}
             {rightTab === 'files' && <FilesPanel cwd={activeCwd} />}
             {rightTab === 'terminal' && (
               <TerminalPanel
@@ -344,6 +477,7 @@ export function App() {
           defaultProvider={snapshot.settings.defaultProvider}
           onClose={() => setNewThreadProjectId(null)}
           onCreate={async (payload) => {
+            if (demoMode) return;
             const res = await api.createThread(payload);
             setActiveThreadId(res.thread.id);
           }}
@@ -357,12 +491,24 @@ export function App() {
           lanUrls={snapshot.lanUrls}
           settings={snapshot.settings}
           providers={snapshot.providers}
+          user={user}
+          demoMode={demoMode}
           onClose={() => setSettingsOpen(false)}
           onUpdateSettings={handleUpdateSettings}
           onRescanProviders={async () => {
+            if (demoMode) return;
             const res = await api.rescanProviders();
             setSnapshot((prev) => (prev ? { ...prev, providers: res.providers } : prev));
           }}
+          onLogout={() => void handleLogout()}
+        />
+      )}
+
+      {downloadsOpen && (
+        <DownloadsModal
+          onClose={() => setDownloadsOpen(false)}
+          installPrompt={installPrompt}
+          onInstallPwa={handleInstallPwa}
         />
       )}
     </div>

@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { Check, Copy, RefreshCw, X } from 'lucide-react';
-import type { AppSettings, ProviderId, ProviderStatus } from '../types';
+import { Check, Copy, LogOut, RefreshCw, X } from 'lucide-react';
+import type { AppSettings, AuthUser, ProviderId, ProviderStatus } from '../types';
 
 interface SettingsModalProps {
   version: string;
@@ -8,9 +8,12 @@ interface SettingsModalProps {
   lanUrls: string[];
   settings: AppSettings;
   providers: ProviderStatus[];
+  user: AuthUser;
+  demoMode?: boolean;
   onClose: () => void;
   onUpdateSettings: (patch: Partial<AppSettings> & { regenerateToken?: boolean }) => Promise<void>;
   onRescanProviders: () => Promise<void>;
+  onLogout: () => void;
 }
 
 export function SettingsModal({
@@ -19,9 +22,12 @@ export function SettingsModal({
   lanUrls,
   settings,
   providers,
+  user,
+  demoMode,
   onClose,
   onUpdateSettings,
   onRescanProviders,
+  onLogout,
 }: SettingsModalProps) {
   const [rescanning, setRescanning] = useState(false);
   const [copiedToken, setCopiedToken] = useState(false);
@@ -49,6 +55,38 @@ export function SettingsModal({
         </div>
 
         <div className="flex-1 space-y-6 overflow-y-auto p-5 text-xs">
+          {/* CodeDock Account */}
+          <section className="space-y-2.5">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+              CodeDock account
+            </h3>
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-xs font-semibold text-white">
+                  {user.name.slice(0, 1).toUpperCase()}
+                </div>
+                <div className="min-w-0">
+                  <div className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
+                    {user.name}
+                  </div>
+                  <div className="truncate text-[11px] text-zinc-500">
+                    {user.email} · {demoMode ? 'Cloud Preview account' : 'Local account'}
+                  </div>
+                </div>
+              </div>
+              <button
+                onClick={() => {
+                  onClose();
+                  onLogout();
+                }}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-zinc-300 px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-900"
+              >
+                <LogOut className="h-3 w-3" />
+                Sign out
+              </button>
+            </div>
+          </section>
+
           {/* General */}
           <section className="space-y-3">
             <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">

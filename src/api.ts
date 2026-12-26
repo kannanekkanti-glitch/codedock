@@ -1,6 +1,7 @@
 import type {
   AppSettings,
   AppSnapshot,
+  AuthSessionResponse,
   FileEntry,
   GitStatusSummary,
   Project,
@@ -15,24 +16,58 @@ function getToken(): string {
   return params.get('token') || window.localStorage.getItem('codedock_token') || '';
 }
 
+export function getSessionToken(): string {
+  return window.localStorage.getItem('codedock_session') || '';
+}
+
+export function setSessionToken(token: string | null): void {
+  if (token) window.localStorage.setItem('codedock_session', token);
+  else window.localStorage.removeItem('codedock_session');
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const token = getToken();
+  const session = getSessionToken();
   const res = await fetch(url, {
+    credentials: 'same-origin',
     ...init,
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { 'x-codedock-token': token } : {}),
+      ...(session ? { 'x-codedock-session': session } : {}),
       ...(init?.headers ?? {}),
     },
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
+    const err = new Error((data as { error?: string }).error || `Request failed (${res.status})`) as Error & {
+      status?: number;
+      hasAccounts?: boolean;
+    };
+    err.status = res.status;
+    err.hasAccounts = (data as { hasAccounts?: boolean }).hasAccounts;
+    throw err;
   }
   return data as T;
 }
 
 export const api = {
+  authMe: () => request<AuthSessionResponse>('/api/auth/me'),
+
+  signup: (name: string, email: string, password: string) =>
+    request<AuthSessionResponse>('/api/auth/signup', {
+      method: 'POST',
+      body: JSON.stringify({ name, email, password }),
+    }),
+
+  login: (email: string, password: string) =>
+    request<AuthSessionResponse>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+
+  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+
   getSnapshot: () => request<AppSnapshot>('/api/snapshot'),
 
   rescanProviders: () =>
@@ -145,7 +180,11 @@ export function connectEvents(
     if (closed) return;
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const token = getToken();
-    const qs = token ? `?token=${encodeURIComponent(token)}` : '';
+    const session = getSessionToken();
+    const params = new URLSearchParams();
+    if (token) params.set('token', token);
+    if (session) params.set('session', session);
+    const qs = params.toString() ? `?${params.toString()}` : '';
     const wsUrl = `${protocol}//${window.location.host}/ws${qs}`;
 
     socket = new WebSocket(wsUrl);

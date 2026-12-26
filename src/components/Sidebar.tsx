@@ -2,16 +2,18 @@ import { useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
+  Download,
   FolderGit2,
   FolderOpen,
   GitBranch,
+  LogOut,
   MessageSquarePlus,
   Plus,
   Settings,
   Trash2,
   X,
 } from 'lucide-react';
-import type { Project, ProviderStatus, Thread } from '../types';
+import type { AuthUser, Project, ProviderStatus, Thread } from '../types';
 
 interface SidebarProps {
   projects: Project[];
@@ -20,12 +22,15 @@ interface SidebarProps {
   activeThreadId: string | null;
   connected: boolean;
   demoMode?: boolean;
+  user: AuthUser;
   onSelectThread: (threadId: string) => void;
   onOpenNewThread: (projectId?: string) => void;
   onAddProject: (path: string) => Promise<void>;
   onDeleteProject: (projectId: string) => void;
   onDeleteThread: (threadId: string) => void;
   onOpenSettings: () => void;
+  onOpenDownloads: () => void;
+  onLogout: () => void;
 }
 
 export function Sidebar({
@@ -35,12 +40,15 @@ export function Sidebar({
   activeThreadId,
   connected,
   demoMode,
+  user,
   onSelectThread,
   onOpenNewThread,
   onAddProject,
   onDeleteProject,
   onDeleteThread,
   onOpenSettings,
+  onOpenDownloads,
+  onLogout,
 }: SidebarProps) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [addingProject, setAddingProject] = useState(false);
@@ -244,25 +252,53 @@ export function Sidebar({
         </div>
       </div>
 
-      {/* Footer */}
-      <div className="flex h-11 items-center justify-between border-t border-zinc-200 px-3 dark:border-zinc-800/80">
-        <div className="flex items-center gap-2 text-[11px] text-zinc-500">
-          <span
-            className={`h-2 w-2 rounded-full ${
-              connected ? 'bg-emerald-500' : demoMode ? 'bg-indigo-500' : 'bg-rose-500'
-            }`}
-          />
-          <span>
-            {connected ? 'Local server live' : demoMode ? 'Cloud preview' : 'Reconnecting…'}
-          </span>
+      {/* Account & Status Footer */}
+      <div className="border-t border-zinc-200 px-2.5 py-2 dark:border-zinc-800/80">
+        <div className="flex items-center justify-between gap-2 rounded-lg px-1.5 py-1 hover:bg-zinc-200/50 dark:hover:bg-zinc-900">
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-[10px] font-semibold text-white">
+              {user.name.slice(0, 1).toUpperCase()}
+            </div>
+            <div className="min-w-0">
+              <div className="truncate text-[11px] font-medium text-zinc-900 dark:text-zinc-100">
+                {user.name}
+              </div>
+              <div className="flex items-center gap-1 text-[10px] text-zinc-500">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    connected ? 'bg-emerald-500' : demoMode ? 'bg-indigo-500' : 'bg-rose-500'
+                  }`}
+                />
+                <span className="truncate">
+                  {connected ? 'Live' : demoMode ? 'Cloud preview' : 'Reconnecting'}
+                </span>
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-0.5">
+            <button
+              onClick={onOpenDownloads}
+              title="Download Windows, Mac, Linux & Android apps"
+              className="inline-flex h-6 w-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            >
+              <Download className="h-3.5 w-3.5" />
+            </button>
+            <button
+              onClick={onOpenSettings}
+              title="Settings"
+              className="inline-flex h-6 w-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            >
+              <Settings className="h-3.5 w-3.5" />
+            </button>
+            <button
+              onClick={onLogout}
+              title="Sign out"
+              className="inline-flex h-6 w-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-200 hover:text-rose-500 dark:hover:bg-zinc-800"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
-        <button
-          onClick={onOpenSettings}
-          title="Settings"
-          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-        >
-          <Settings className="h-4 w-4" />
-        </button>
       </div>
     </aside>
   );

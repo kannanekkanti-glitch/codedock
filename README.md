@@ -1,18 +1,17 @@
 # CodeDock
 
-A fast, minimal desktop and web workspace for running AI coding agents side by side — inspired by K2 Code (which is built on the T3 Code architecture).
+A fast, minimal desktop, web, and mobile workspace for running AI coding agents side by side — inspired by K2 Code / T3 Code.
 
 ## Features
 
-- **Bring your own coding-agent CLI** — Auto-detects installed CLIs (`claude`, `codex`, `cursor-agent`, `opencode`, `agy`, `kiro`, `pi`, `gemini`) plus a built-in **Local Shell** runner that works immediately with no external setup.
-- **Projects & parallel threads** — Manage multiple project folders and run agents side by side with optional **Git worktree** isolation per thread.
-- **Diff review, checkpoints & commits** — View live `git status` and unified diffs, revert individual files, capture hidden Git ref checkpoints after each turn (restore anytime), and commit directly from the panel.
-- **Built-in workbench tools** — File explorer & code viewer, interactive streaming terminal, and browser preview panel.
-- **Voice input** — Dictate prompts straight into the composer using the Web Speech API.
-- **Remote-ready** — Single-origin HTTP + WebSocket server with optional token-authenticated LAN access.
-- **Desktop ready** — Includes an Electron main process (`electron/main.cjs`) and Windows NSIS packaging config via `electron-builder`.
+- **Required CodeDock Account Login** — Sign up / sign in gate protects all workspace API routes and WebSocket streams using salted `scrypt` password hashing + `HttpOnly` session cookies (and browser-local SHA-256 accounts on the Vercel Cloud Preview).
+- **Bring your own coding-agent CLI** — Auto-detects installed CLIs (`claude`, `gemini`, `codex`, `agy`, `cursor-agent`, `opencode`, `kiro`, `pi`) plus a built-in **Local Shell** runner.
+- **Projects & parallel threads** — Manage multiple folders and run agents side by side with optional **Git worktree** isolation per thread.
+- **Diff review, checkpoints & commits** — Live `git status` and unified diffs, file revert, hidden Git ref checkpoints, and one-click commits.
+- **Built-in tools** — File explorer & code viewer, interactive streaming terminal, browser preview, and voice input.
+- **Cross-Platform Editions** — Windows (`.exe`), macOS (`.dmg` / `.zip`), Linux (`.AppImage` / `.deb`), and Android (Installable PWA + Capacitor `.apk`).
 
-## Quick Start (Web / Local Server)
+## Quick Start
 
 ```bash
 npm install
@@ -20,27 +19,18 @@ npm run build
 npm start
 ```
 
-Then open **http://127.0.0.1:4317**.
+Open **http://127.0.0.1:4317**, create your CodeDock account, and start working.
 
-For live development (Vite HMR + local server):
+## Build Platform Installers
 
-```bash
-npm run dev
-```
+| Platform | Output | Command |
+| --- | --- | --- |
+| **Windows x64** | `.exe` (NSIS installer) | `npm run dist:win` |
+| **macOS** | `.dmg` / `.zip` (`arm64` & `x64`) | `npm run dist:mac` |
+| **Linux x64** | `.AppImage` & `.deb` | `npm run dist:linux` |
+| **Android** | Installable PWA or Capacitor `.apk` | `npm run android:build` |
 
-## Optional: Run as a Desktop App / Build a Windows `.exe`
+> Automated multi-platform builds are configured in `.github/workflows/release.yml` — push a tag like `v0.1.0` or trigger the workflow manually from GitHub Actions to generate all 4 installers.
 
-```bash
-npm install -D electron electron-builder
-npm run build
-npm run desktop      # launch Electron desktop window
-npm run dist:win     # build CodeDock-x64.exe installer into release/
-```
-
-## Remote Access (LAN / Phone)
-
-1. Open **Settings → Remote access** and enable **Allow token-authenticated LAN connections**.
-2. Start the server bound to all interfaces:
-   - PowerShell: `$env:HOST="0.0.0.0"; npm start`
-   - macOS/Linux: `HOST=0.0.0.0 npm start`
-3. Open the shown LAN URL with `?token=...` on your phone or second computer.
+### Install on Android right away (PWA)
+Open **https://codedock-alpha.vercel.app** in Chrome on Android and tap **Install app** / **Add to Home screen** to use CodeDock as a standalone app.

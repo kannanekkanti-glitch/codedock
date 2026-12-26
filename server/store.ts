@@ -8,12 +8,15 @@ import type {
   Thread,
   ThreadMessage,
 } from '../src/types.js';
+import type { StoredSession, StoredUser } from './auth.js';
 
 export interface PersistedState {
   projects: Project[];
   threads: Thread[];
   messages: Record<string, ThreadMessage[]>;
   settings: AppSettings;
+  users: StoredUser[];
+  sessions: StoredSession[];
 }
 
 const DATA_DIR = process.env.CODEDOCK_DATA_DIR
@@ -39,6 +42,8 @@ function defaultState(): PersistedState {
     threads: [],
     messages: {},
     settings: defaultSettings(),
+    users: [],
+    sessions: [],
   };
 }
 
@@ -72,6 +77,8 @@ export class StateStore {
             ...defaultSettings(),
             ...(parsed.settings ?? {}),
           },
+          users: Array.isArray(parsed.users) ? parsed.users : [],
+          sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
         };
       }
     } catch {
@@ -222,5 +229,48 @@ export class StateStore {
     };
     this.flush();
     return this.state.settings;
+  }
+
+  getUsers(): StoredUser[] {
+    return this.state.users;
+  }
+
+  findUserByEmail(email: string): StoredUser | undefined {
+    const lower = email.trim().toLowerCase();
+    return this.state.users.find((u) => u.email.toLowerCase() === lower);
+  }
+
+  findUserById(id: string): StoredUser | undefined {
+    return this.state.users.find((u) => u.id === id);
+  }
+
+  addUser(user: StoredUser): void {
+    this.state.users.push(user);
+    this.flush();
+  }
+
+  addSession(session: StoredSession): void {
+    const now = Date.now();
+    this.state.sessions = this.state.sessions.filter(
+      (s) => Date.parse(s.expiresAt) > now,
+    );
+    this.state.sessions.push(session);
+    this.flush();
+  }
+
+  findSession(token: string): StoredSession | undefined {
+    const now = Date.now();
+    const session = this.state.sessions.find((s) => s.token === token);
+    if (!session) return undefined;
+    if (Date.parse(session.expiresAt) <= now) {
+      this.deleteSession(token);
+      return undefined;
+    }
+    return session;
+  }
+
+  deleteSession(token: string): void {
+    this.state.sessions = this.state.sessions.filter((s) => s.token !== token);
+    this.flush();
   }
 }

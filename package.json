@@ -15,7 +15,11 @@
     "start": "node dist-server/server/index.js",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
     "desktop": "electron .",
-    "dist:win": "npm run build && electron-builder --win nsis --x64"
+    "dist:win": "npm run build && electron-builder --win nsis --x64",
+    "dist:mac": "npm run build && electron-builder --mac dmg zip --arm64 --x64",
+    "dist:linux": "npm run build && electron-builder --linux AppImage deb --x64",
+    "android:sync": "npm run build:web && npx @capacitor/cli sync android",
+    "android:build": "npm run build:web && npx @capacitor/cli sync android && cd android && ./gradlew assembleDebug"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",
@@ -37,6 +41,7 @@
   "build": {
     "appId": "app.codedock.desktop",
     "productName": "CodeDock",
+    "artifactName": "CodeDock-${version}-${os}-${arch}.${ext}",
     "directories": {
       "output": "release"
     },
@@ -50,6 +55,42 @@
       "target": [
         {
           "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ]
+    },
+    "linux": {
+      "category": "Development",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
           "arch": [
             "x64"
           ]

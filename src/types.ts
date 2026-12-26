@@ -120,6 +120,18 @@ export interface AppSnapshot {
   settings: AppSettings;
 }
 
+export interface AuthUser {
+  id: string;
+  name: string;
+  email: string;
+  createdAt: string;
+}
+
+export interface AuthSessionResponse {
+  user: AuthUser;
+  token: string;
+}
+
 export type ServerEvent =
   | { type: 'snapshot'; data: AppSnapshot }
   | { type: 'thread:updated'; thread: Thread }

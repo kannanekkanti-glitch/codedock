@@ -1,0 +1,178 @@
+import type {
+  AppSettings,
+  AppSnapshot,
+  FileEntry,
+  GitStatusSummary,
+  Project,
+  ProviderId,
+  ProviderStatus,
+  ServerEvent,
+  Thread,
+} from './types';
+
+function getToken(): string {
+  const params = new URLSearchParams(window.location.search);
+  return params.get('token') || window.localStorage.getItem('codedock_token') || '';
+}
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const token = getToken();
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { 'x-codedock-token': token } : {}),
+      ...(init?.headers ?? {}),
+    },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+export const api = {
+  getSnapshot: () => request<AppSnapshot>('/api/snapshot'),
+
+  rescanProviders: () =>
+    request<{ providers: ProviderStatus[] }>('/api/providers/rescan', { method: 'POST' }),
+
+  addProject: (path: string, name?: string) =>
+    request<{ project: Project }>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ path, name }),
+    }),
+
+  deleteProject: (id: string) =>
+    request<{ ok: boolean }>(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  createThread: (payload: {
+    projectId: string;
+    providerId: ProviderId;
+    title?: string;
+    useWorktree?: boolean;
+  }) =>
+    request<{ thread: Thread }>('/api/threads', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateThread: (id: string, patch: { title?: string; providerId?: ProviderId }) =>
+    request<{ thread: Thread }>(`/api/threads/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteThread: (id: string) =>
+    request<{ ok: boolean }>(`/api/threads/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  sendPrompt: (threadId: string, prompt: string, providerId: ProviderId) =>
+    request<{ ok: boolean; turnId: string }>(`/api/threads/${encodeURIComponent(threadId)}/send`, {
+      method: 'POST',
+      body: JSON.stringify({ prompt, providerId }),
+    }),
+
+  stopThread: (threadId: string) =>
+    request<{ stopped: boolean }>(`/api/threads/${encodeURIComponent(threadId)}/stop`, {
+      method: 'POST',
+    }),
+
+  restoreCheckpoint: (threadId: string, checkpointId: string) =>
+    request<{ ok: boolean }>(
+      `/api/threads/${encodeURIComponent(threadId)}/checkpoints/${encodeURIComponent(checkpointId)}/restore`,
+      { method: 'POST' },
+    ),
+
+  getGitStatus: (cwd: string) =>
+    request<GitStatusSummary>(`/api/git/status?cwd=${encodeURIComponent(cwd)}`),
+
+  getGitDiff: (cwd: string, file?: string) =>
+    request<{ diff: string }>(
+      `/api/git/diff?cwd=${encodeURIComponent(cwd)}${file ? `&file=${encodeURIComponent(file)}` : ''}`,
+    ),
+
+  commitAll: (cwd: string, message: string) =>
+    request<{ hash: string; summary: string }>('/api/git/commit', {
+      method: 'POST',
+      body: JSON.stringify({ cwd, message }),
+    }),
+
+  revertFile: (cwd: string, file: string) =>
+    request<{ ok: boolean }>('/api/git/revert', {
+      method: 'POST',
+      body: JSON.stringify({ cwd, file }),
+    }),
+
+  listFiles: (cwd: string, relPath = '') =>
+    request<{ entries: FileEntry[] }>(
+      `/api/files/list?cwd=${encodeURIComponent(cwd)}&path=${encodeURIComponent(relPath)}`,
+    ),
+
+  readFile: (cwd: string, relPath: string) =>
+    request<{ content: string; truncated: boolean; binary: boolean; size: number }>(
+      `/api/files/read?cwd=${encodeURIComponent(cwd)}&path=${encodeURIComponent(relPath)}`,
+    ),
+
+  runTerminal: (sessionId: string, cwd: string, command: string) =>
+    request<{ ok: boolean }>('/api/terminal/run', {
+      method: 'POST',
+      body: JSON.stringify({ sessionId, cwd, command }),
+    }),
+
+  killTerminal: (sessionId: string) =>
+    request<{ killed: boolean }>('/api/terminal/kill', {
+      method: 'POST',
+      body: JSON.stringify({ sessionId }),
+    }),
+
+  updateSettings: (patch: Partial<AppSettings> & { regenerateToken?: boolean }) =>
+    request<{ settings: AppSettings }>('/api/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+};
+
+export function connectEvents(
+  onEvent: (event: ServerEvent) => void,
+  onStatusChange: (connected: boolean) => void,
+): () => void {
+  let closed = false;
+  let socket: WebSocket | null = null;
+  let reconnectTimer: number | undefined;
+
+  const connect = () => {
+    if (closed) return;
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const token = getToken();
+    const qs = token ? `?token=${encodeURIComponent(token)}` : '';
+    const wsUrl = `${protocol}//${window.location.host}/ws${qs}`;
+
+    socket = new WebSocket(wsUrl);
+    socket.onopen = () => onStatusChange(true);
+    socket.onclose = () => {
+      onStatusChange(false);
+      if (!closed) {
+        reconnectTimer = window.setTimeout(connect, 1500);
+      }
+    };
+    socket.onerror = () => {
+      socket?.close();
+    };
+    socket.onmessage = (ev) => {
+      try {
+        const parsed = JSON.parse(String(ev.data)) as ServerEvent;
+        onEvent(parsed);
+      } catch {
+        // Ignore malformed payloads.
+      }
+    };
+  };
+
+  connect();
+  return () => {
+    closed = true;
+    if (reconnectTimer) window.clearTimeout(reconnectTimer);
+    socket?.close();
+  };
+}

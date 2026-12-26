@@ -2,6 +2,22 @@
 
 A fast, minimal desktop, web, and mobile workspace for running AI coding agents side by side — inspired by K2 Code / T3 Code.
 
+## Download (`v0.1.1`)
+
+| Platform | Download |
+| --- | --- |
+| **Windows 10/11 (x64)** | [CodeDock-0.1.1-win-x64.exe](https://github.com/kannanekkanti-glitch/codedock/releases/download/v0.1.1/CodeDock-0.1.1-win-x64.exe) |
+| **macOS (Apple Silicon, arm64)** | [CodeDock-0.1.1-mac-arm64.dmg](https://github.com/kannanekkanti-glitch/codedock/releases/download/v0.1.1/CodeDock-0.1.1-mac-arm64.dmg) |
+| **macOS (Intel, x64)** | [CodeDock-0.1.1-mac-x64.dmg](https://github.com/kannanekkanti-glitch/codedock/releases/download/v0.1.1/CodeDock-0.1.1-mac-x64.dmg) |
+| **Linux (x64, AppImage)** | [CodeDock-0.1.1-linux-x86_64.AppImage](https://github.com/kannanekkanti-glitch/codedock/releases/download/v0.1.1/CodeDock-0.1.1-linux-x86_64.AppImage) |
+| **Linux (x64, Debian/Ubuntu)** | [CodeDock-0.1.1-linux-amd64.deb](https://github.com/kannanekkanti-glitch/codedock/releases/download/v0.1.1/CodeDock-0.1.1-linux-amd64.deb) |
+| **Android (APK)** | [app-debug.apk](https://github.com/kannanekkanti-glitch/codedock/releases/download/v0.1.1/app-debug.apk) |
+| **Android / Web (PWA)** | Open [codedock-alpha.vercel.app](https://codedock-alpha.vercel.app) in Chrome and tap **Install app** / **Add to Home screen** |
+
+All releases: [github.com/kannanekkanti-glitch/codedock/releases](https://github.com/kannanekkanti-glitch/codedock/releases/tag/v0.1.1)
+
+> **Unsigned beta note:** On macOS right-click **CodeDock → Open** on first launch. On Windows SmartScreen click **More info → Run anyway**. On Android allow installing from unknown sources when opening `app-debug.apk`.
+
 ## Features
 
 - **Required CodeDock Account Login** — Sign up / sign in gate protects all workspace API routes and WebSocket streams using salted `scrypt` password hashing + `HttpOnly` session cookies (and browser-local SHA-256 accounts on the Vercel Cloud Preview).
@@ -9,28 +25,13 @@ A fast, minimal desktop, web, and mobile workspace for running AI coding agents 
 - **Projects & parallel threads** — Manage multiple folders and run agents side by side with optional **Git worktree** isolation per thread.
 - **Diff review, checkpoints & commits** — Live `git status` and unified diffs, file revert, hidden Git ref checkpoints, and one-click commits.
 - **Built-in tools** — File explorer & code viewer, interactive streaming terminal, browser preview, and voice input.
-- **Cross-Platform Editions** — Windows (`.exe`), macOS (`.dmg` / `.zip`), Linux (`.AppImage` / `.deb`), and Android (Installable PWA + Capacitor `.apk`).
 
-## Quick Start
+## Build from Source
 
 ```bash
 npm install
 npm run build
-npm start
+npm start          # http://127.0.0.1:4317
 ```
 
-Open **http://127.0.0.1:4317**, create your CodeDock account, and start working.
-
-## Build Platform Installers
-
-| Platform | Output | Command |
-| --- | --- | --- |
-| **Windows x64** | `.exe` (NSIS installer) | `npm run dist:win` |
-| **macOS** | `.dmg` / `.zip` (`arm64` & `x64`) | `npm run dist:mac` |
-| **Linux x64** | `.AppImage` & `.deb` | `npm run dist:linux` |
-| **Android** | Installable PWA or Capacitor `.apk` | `npm run android:build` |
-
-> Automated multi-platform builds are configured in `.github/workflows/release.yml` — push a tag like `v0.1.0` or trigger the workflow manually from GitHub Actions to generate all 4 installers.
-
-### Install on Android right away (PWA)
-Open **https://codedock-alpha.vercel.app** in Chrome on Android and tap **Install app** / **Add to Home screen** to use CodeDock as a standalone app.
+Platform build scripts: `npm run dist:win` · `npm run dist:mac` · `npm run dist:linux` · `npm run android:build`

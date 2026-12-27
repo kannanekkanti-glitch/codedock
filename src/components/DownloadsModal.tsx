@@ -1,7 +1,7 @@
 import { Download, Laptop, Monitor, Smartphone, Terminal, X } from 'lucide-react';
 
-const RELEASE_BASE = 'https://github.com/kannanekkanti-glitch/codedock/releases/download/v0.1.1';
-const RELEASES_URL = 'https://github.com/kannanekkanti-glitch/codedock/releases/tag/v0.1.1';
+const RELEASE_BASE = 'https://github.com/kannanekkanti-glitch/codedock/releases/download/v0.2.0';
+const RELEASES_URL = 'https://github.com/kannanekkanti-glitch/codedock/releases/tag/v0.2.0';
 
 export interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -23,7 +23,7 @@ export function DownloadsModal({ onClose, installPrompt, onInstallPwa }: Downloa
       accent: 'text-sky-500 bg-sky-500/10',
       note: 'User-account NSIS installer (118 MB).',
       links: [
-        { label: 'Download .exe (x64)', url: `${RELEASE_BASE}/CodeDock-0.1.1-win-x64.exe` },
+        { label: 'Download .exe (x64)', url: `${RELEASE_BASE}/CodeDock-0.2.0-win-x64.exe` },
       ],
     },
     {
@@ -33,8 +33,8 @@ export function DownloadsModal({ onClose, installPrompt, onInstallPwa }: Downloa
       accent: 'text-zinc-300 bg-zinc-500/15',
       note: 'Right-click → Open on first launch (unsigned beta).',
       links: [
-        { label: 'Download .dmg (Apple Silicon)', url: `${RELEASE_BASE}/CodeDock-0.1.1-mac-arm64.dmg` },
-        { label: 'Download .dmg (Intel x64)', url: `${RELEASE_BASE}/CodeDock-0.1.1-mac-x64.dmg` },
+        { label: 'Download .dmg (Apple Silicon)', url: `${RELEASE_BASE}/CodeDock-0.2.0-mac-arm64.dmg` },
+        { label: 'Download .dmg (Intel x64)', url: `${RELEASE_BASE}/CodeDock-0.2.0-mac-x64.dmg` },
       ],
     },
     {
@@ -44,8 +44,8 @@ export function DownloadsModal({ onClose, installPrompt, onInstallPwa }: Downloa
       accent: 'text-amber-500 bg-amber-500/10',
       note: 'Run AppImage directly or install the .deb package.',
       links: [
-        { label: 'Download .AppImage', url: `${RELEASE_BASE}/CodeDock-0.1.1-linux-x86_64.AppImage` },
-        { label: 'Download .deb (Ubuntu/Debian)', url: `${RELEASE_BASE}/CodeDock-0.1.1-linux-amd64.deb` },
+        { label: 'Download .AppImage', url: `${RELEASE_BASE}/CodeDock-0.2.0-linux-x86_64.AppImage` },
+        { label: 'Download .deb (Ubuntu/Debian)', url: `${RELEASE_BASE}/CodeDock-0.2.0-linux-amd64.deb` },
       ],
     },
     {
@@ -53,7 +53,7 @@ export function DownloadsModal({ onClose, installPrompt, onInstallPwa }: Downloa
       arch: 'Android 8+ (APK & PWA)',
       icon: Smartphone,
       accent: 'text-emerald-500 bg-emerald-500/10',
-      note: 'Install the APK (4.2 MB) or Add to Home Screen from Chrome.',
+      note: 'Install the APK (4.6 MB) or Add to Home Screen from Chrome.',
       links: [
         { label: 'Download .apk', url: `${RELEASE_BASE}/app-debug.apk` },
       ],
@@ -66,7 +66,7 @@ export function DownloadsModal({ onClose, installPrompt, onInstallPwa }: Downloa
         <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
           <div>
             <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Download CodeDock v0.1.1
+              Download CodeDock v0.2.0
             </h2>
             <p className="text-[11px] text-zinc-500">
               Direct downloads for Windows, macOS, Linux, and Android
@@ -151,7 +151,7 @@ export function DownloadsModal({ onClose, installPrompt, onInstallPwa }: Downloa
               rel="noreferrer"
               className="font-medium text-indigo-500 hover:underline"
             >
-              View v0.1.1 Release →
+              View v0.2.0 Release →
             </a>
           </div>
         </div>

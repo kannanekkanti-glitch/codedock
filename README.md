@@ -2,19 +2,19 @@
 
 A fast, minimal desktop, web, and mobile workspace for running AI coding agents side by side — inspired by K2 Code / T3 Code.
 
-## Download (`v0.1.1`)
+## Download (`v0.2.0`)
 
 | Platform | Download |
 | --- | --- |
-| **Windows 10/11 (x64)** | [CodeDock-0.1.1-win-x64.exe](https://github.com/kannanekkanti-glitch/codedock/releases/download/v0.1.1/CodeDock-0.1.1-win-x64.exe) |
-| **macOS (Apple Silicon, arm64)** | [CodeDock-0.1.1-mac-arm64.dmg](https://github.com/kannanekkanti-glitch/codedock/releases/download/v0.1.1/CodeDock-0.1.1-mac-arm64.dmg) |
-| **macOS (Intel, x64)** | [CodeDock-0.1.1-mac-x64.dmg](https://github.com/kannanekkanti-glitch/codedock/releases/download/v0.1.1/CodeDock-0.1.1-mac-x64.dmg) |
-| **Linux (x64, AppImage)** | [CodeDock-0.1.1-linux-x86_64.AppImage](https://github.com/kannanekkanti-glitch/codedock/releases/download/v0.1.1/CodeDock-0.1.1-linux-x86_64.AppImage) |
-| **Linux (x64, Debian/Ubuntu)** | [CodeDock-0.1.1-linux-amd64.deb](https://github.com/kannanekkanti-glitch/codedock/releases/download/v0.1.1/CodeDock-0.1.1-linux-amd64.deb) |
-| **Android (APK)** | [app-debug.apk](https://github.com/kannanekkanti-glitch/codedock/releases/download/v0.1.1/app-debug.apk) |
+| **Windows 10/11 (x64)** | [CodeDock-0.2.0-win-x64.exe](https://github.com/kannanekkanti-glitch/codedock/releases/download/v0.2.0/CodeDock-0.2.0-win-x64.exe) |
+| **macOS (Apple Silicon, arm64)** | [CodeDock-0.2.0-mac-arm64.dmg](https://github.com/kannanekkanti-glitch/codedock/releases/download/v0.2.0/CodeDock-0.2.0-mac-arm64.dmg) |
+| **macOS (Intel, x64)** | [CodeDock-0.2.0-mac-x64.dmg](https://github.com/kannanekkanti-glitch/codedock/releases/download/v0.2.0/CodeDock-0.2.0-mac-x64.dmg) |
+| **Linux (x64, AppImage)** | [CodeDock-0.2.0-linux-x86_64.AppImage](https://github.com/kannanekkanti-glitch/codedock/releases/download/v0.2.0/CodeDock-0.2.0-linux-x86_64.AppImage) |
+| **Linux (x64, Debian/Ubuntu)** | [CodeDock-0.2.0-linux-amd64.deb](https://github.com/kannanekkanti-glitch/codedock/releases/download/v0.2.0/CodeDock-0.2.0-linux-amd64.deb) |
+| **Android (APK)** | [app-debug.apk](https://github.com/kannanekkanti-glitch/codedock/releases/download/v0.2.0/app-debug.apk) |
 | **Android / Web (PWA)** | Open [codedock-alpha.vercel.app](https://codedock-alpha.vercel.app) in Chrome and tap **Install app** / **Add to Home screen** |
 
-All releases: [github.com/kannanekkanti-glitch/codedock/releases](https://github.com/kannanekkanti-glitch/codedock/releases/tag/v0.1.1)
+All releases: [github.com/kannanekkanti-glitch/codedock/releases](https://github.com/kannanekkanti-glitch/codedock/releases/tag/v0.2.0)
 
 > **Unsigned beta note:** On macOS right-click **CodeDock → Open** on first launch. On Windows SmartScreen click **More info → Run anyway**. On Android allow installing from unknown sources when opening `app-debug.apk`.
 

@@ -11,5 +11,5 @@
     "resolveJsonModule": true,
     "noEmitOnError": true
   },
-  "include": ["server/**/*.ts", "src/types.ts"]
+  "include": ["server/**/*.ts", "tests/**/*.ts", "src/types.ts"]
 }

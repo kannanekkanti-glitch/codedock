@@ -9,11 +9,13 @@ import {
   PanelRight,
   RotateCcw,
   SendHorizontal,
+  ShieldAlert,
   Square,
   TerminalSquare,
+  Wrench,
   AlertCircle,
 } from 'lucide-react';
-import type { ProviderId, ProviderStatus, Thread, ThreadMessage } from '../types';
+import type { ApprovalRequest, ProviderId, ProviderStatus, Thread, ThreadMessage } from '../types';
 
 interface SpeechRecognitionInstance {
   continuous: boolean;
@@ -29,6 +31,7 @@ interface SpeechRecognitionInstance {
 interface ChatPanelProps {
   thread: Thread | null;
   messages: ThreadMessage[];
+  approvals: ApprovalRequest[];
   providers: ProviderStatus[];
   projectName?: string;
   rightPanelOpen: boolean;
@@ -36,12 +39,14 @@ interface ChatPanelProps {
   onSend: (prompt: string, providerId: ProviderId) => Promise<void>;
   onStop: () => Promise<void>;
   onChangeProvider: (providerId: ProviderId) => void;
-  onRestoreCheckpoint: (checkpointId: string) => Promise<void>;
+  onRestoreCheckpoint: (checkpointId: string, filesOnly?: boolean) => Promise<void>;
+  onDecideApproval: (approvalId: string, approved: boolean) => Promise<void>;
 }
 
 export function ChatPanel({
   thread,
   messages,
+  approvals,
   providers,
   projectName,
   rightPanelOpen,
@@ -50,6 +55,7 @@ export function ChatPanel({
   onStop,
   onChangeProvider,
   onRestoreCheckpoint,
+  onDecideApproval,
 }: ChatPanelProps) {
   const [prompt, setPrompt] = useState('');
   const [showCheckpoints, setShowCheckpoints] = useState(false);
@@ -147,6 +153,12 @@ export function ChatPanel({
               {thread.worktreeBranch}
             </span>
           )}
+          {thread.startupPhase && (
+            <span className="inline-flex items-center gap-1 rounded bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-300">
+              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+              {thread.startupPhase === 'launch' ? 'Starting…' : thread.startupPhase === 'connecting' ? 'Connecting…' : 'Ready'}
+            </span>
+          )}
         </div>
 
         <div className="relative flex items-center gap-1.5">
@@ -199,10 +211,20 @@ export function ChatPanel({
                       </div>
                       <button
                         onClick={async () => {
-                          await onRestoreCheckpoint(cp.id);
-                          setShowCheckpoints(false);
-                          setStatusNote('Restored workspace to checkpoint.');
-                          setTimeout(() => setStatusNote(null), 2500);
+                          try {
+                            await onRestoreCheckpoint(cp.id, false);
+                            setShowCheckpoints(false);
+                            setStatusNote('Restored workspace to checkpoint.');
+                            setTimeout(() => setStatusNote(null), 2500);
+                          } catch (err) {
+                            const message = err instanceof Error ? err.message : 'Restore failed';
+                            if (window.confirm(`${message}\n\nRestore snapshot files only?`)) {
+                              await onRestoreCheckpoint(cp.id, true);
+                              setShowCheckpoints(false);
+                              setStatusNote('Restored snapshot files only.');
+                              setTimeout(() => setStatusNote(null), 2500);
+                            }
+                          }
                         }}
                         className="inline-flex shrink-0 items-center gap-1 rounded bg-zinc-200 px-1.5 py-0.5 text-[10px] font-medium text-zinc-800 hover:bg-zinc-300 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
                       >
@@ -271,6 +293,11 @@ export function ChatPanel({
                     <span>{providers.find((p) => p.id === msg.providerId)?.name ?? msg.providerId}</span>
                   </div>
                   <div className="flex items-center gap-2 font-mono">
+                    {msg.errorKind && (
+                      <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-rose-500">
+                        {msg.errorKind.replace('_', ' ')}
+                      </span>
+                    )}
                     {typeof msg.durationMs === 'number' && (
                       <span>{(msg.durationMs / 1000).toFixed(1)}s</span>
                     )}
@@ -281,12 +308,72 @@ export function ChatPanel({
                     )}
                   </div>
                 </div>
+                {msg.toolCalls && msg.toolCalls.length > 0 && (
+                  <div className="space-y-1 border-b border-zinc-200/70 px-3 py-2 dark:border-zinc-800/70">
+                    {msg.toolCalls.map((tc) => (
+                      <div
+                        key={tc.id}
+                        className="flex items-center justify-between gap-2 rounded bg-zinc-200/60 px-2 py-1 text-[10px] dark:bg-zinc-950"
+                      >
+                        <div className="flex min-w-0 items-center gap-1.5 font-mono text-zinc-700 dark:text-zinc-300">
+                          <Wrench className="h-3 w-3 shrink-0 text-indigo-500" />
+                          <span className="truncate font-semibold">{tc.name}</span>
+                          {tc.input && <span className="truncate text-zinc-500">{tc.input}</span>}
+                        </div>
+                        <span
+                          className={`shrink-0 text-[9px] font-semibold uppercase ${
+                            tc.status === 'running'
+                              ? 'text-amber-500'
+                              : tc.status === 'failed'
+                                ? 'text-rose-500'
+                                : 'text-emerald-500'
+                          }`}
+                        >
+                          {tc.status}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 <pre className="max-h-[420px] overflow-auto whitespace-pre-wrap break-words px-3.5 py-3 font-mono text-[12px] leading-relaxed text-zinc-800 dark:text-zinc-200">
                   {msg.content || (msg.streaming ? 'Running…' : '')}
                 </pre>
               </div>
             );
           })}
+
+          {/* Pending Approvals */}
+          {approvals
+            .filter((a) => a.status === 'pending' && (!a.threadId || a.threadId === thread.id))
+            .map((a) => (
+              <div
+                key={a.id}
+                className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs"
+              >
+                <div className="flex items-center gap-2 font-semibold text-amber-700 dark:text-amber-300">
+                  <ShieldAlert className="h-4 w-4 shrink-0" />
+                  <span>{a.title}</span>
+                </div>
+                <p className="mt-1 text-[11px] text-amber-700/90 dark:text-amber-200/90">{a.detail}</p>
+                <pre className="mt-2 overflow-x-auto rounded bg-black/30 px-2.5 py-1.5 font-mono text-[11px] text-zinc-100">
+                  {a.command}
+                </pre>
+                <div className="mt-2.5 flex gap-2">
+                  <button
+                    onClick={() => void onDecideApproval(a.id, true)}
+                    className="rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-medium text-white hover:bg-emerald-500"
+                  >
+                    Allow once
+                  </button>
+                  <button
+                    onClick={() => void onDecideApproval(a.id, false)}
+                    className="rounded-md bg-rose-600 px-3 py-1 text-[11px] font-medium text-white hover:bg-rose-500"
+                  >
+                    Deny
+                  </button>
+                </div>
+              </div>
+            ))}
           <div ref={bottomRef} />
         </div>
       </div>

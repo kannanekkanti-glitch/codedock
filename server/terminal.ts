@@ -54,7 +54,8 @@ export class TerminalManager {
     this.sessions.delete(sessionId);
     try {
       if (process.platform === 'win32' && proc.pid) {
-        execFile('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true });
+        const killer = execFile('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true });
+        killer.unref();
       } else {
         proc.kill('SIGTERM');
       }

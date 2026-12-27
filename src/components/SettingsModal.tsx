@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { Check, Copy, LogOut, RefreshCw, X } from 'lucide-react';
-import type { AppSettings, AuthUser, ProviderId, ProviderStatus } from '../types';
+import type { AppSettings, AuthUser, ProviderId, ProviderStatus, ServerStorageInfo } from '../types';
 
 interface SettingsModalProps {
   version: string;
   platform: string;
   lanUrls: string[];
+  storage?: ServerStorageInfo;
   settings: AppSettings;
   providers: ProviderStatus[];
   user: AuthUser;
@@ -20,6 +21,7 @@ export function SettingsModal({
   version,
   platform,
   lanUrls,
+  storage,
   settings,
   providers,
   user,
@@ -175,6 +177,15 @@ export function SettingsModal({
                     <div className="truncate text-[11px] text-zinc-500">
                       {p.installed ? p.path : p.description}
                     </div>
+                    {p.capabilities && (
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {p.capabilities.acpJsonRpc && <span className="rounded bg-indigo-500/12 px-1.5 py-0.5 text-[9px] text-indigo-400">ACP</span>}
+                        {p.capabilities.resume && <span className="rounded bg-sky-500/12 px-1.5 py-0.5 text-[9px] text-sky-400">Resume</span>}
+                        {p.capabilities.toolCalls && <span className="rounded bg-violet-500/12 px-1.5 py-0.5 text-[9px] text-violet-400">Tools</span>}
+                        {p.capabilities.approvals && <span className="rounded bg-amber-500/12 px-1.5 py-0.5 text-[9px] text-amber-400">Approvals</span>}
+                        {p.capabilities.cancel && <span className="rounded bg-zinc-500/15 px-1.5 py-0.5 text-[9px] text-zinc-400">Stop</span>}
+                      </div>
+                    )}
                   </div>
                   <span
                     className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
@@ -257,6 +268,13 @@ export function SettingsModal({
             <div className="mt-0.5">
               Platform: <code>{platform}</code> · Clean-room coding-agent desktop & web workspace inspired by K2 Code / T3 Code.
             </div>
+            {storage && (
+              <div className="mt-1 font-mono text-[10px] text-zinc-400">
+                Storage: {storage.engine.toUpperCase()} ({storage.path})
+                {(storage.recoveredThreads > 0 || storage.recoveredWorkflows > 0) &&
+                  ` · Recovered ${storage.recoveredThreads} thread(s), ${storage.recoveredWorkflows} workflow(s)`}
+              </div>
+            )}
           </section>
         </div>
       </div>

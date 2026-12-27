@@ -75,6 +75,8 @@ export const DEMO_SNAPSHOT: AppSnapshot = {
       },
     ],
   },
+  approvals: [],
+  workflows: [],
   providers: [
     {
       id: 'local-shell',

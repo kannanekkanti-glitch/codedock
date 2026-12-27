@@ -5,7 +5,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
-import { StateStore } from './store.js';
+import { SqliteStore } from './db.js';
 import {
   commitAll,
   createCheckpointSnapshot,
@@ -17,8 +17,10 @@ import {
   revertFile,
 } from './git.js';
 import { listDirectory, readWorkspaceFile, validateProjectDirectory } from './files.js';
-import { AgentRunner, detectProviders } from './providers.js';
+import { ProviderRegistry } from './providers/registry.js';
 import { TerminalManager } from './terminal.js';
+import { checkCommandSafety } from './safety.js';
+import { WorkflowEngine } from './workflows.js';
 import {
   createSessionRecord,
   hashPassword,
@@ -31,6 +33,7 @@ import {
 import type {
   AppSettings,
   AppSnapshot,
+  ApprovalRequest,
   AuthUser,
   Project,
   ProviderId,
@@ -38,16 +41,19 @@ import type {
   ServerEvent,
   Thread,
   ThreadMessage,
+  ToolCallItem,
 } from '../src/types.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const ROOT_DIR = path.basename(path.dirname(__dirname)) === 'dist-server'
-  ? path.resolve(__dirname, '..', '..')
-  : path.resolve(__dirname, '..');
+const ROOT_DIR =
+  path.basename(path.dirname(__dirname)) === 'dist-server'
+    ? path.resolve(__dirname, '..', '..')
+    : path.resolve(__dirname, '..');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
 const PORT = Number.parseInt(process.env.PORT ?? '4317', 10);
-const APP_VERSION = '0.1.0';
+const APP_VERSION = '0.2.0';
+const SESSION_COOKIE = 'codedock_session';
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -62,8 +68,8 @@ const MIME_TYPES: Record<string, string> = {
   '.webmanifest': 'application/manifest+json; charset=utf-8',
 };
 
-const store = new StateStore();
-const runner = new AgentRunner();
+const store = new SqliteStore();
+const registry = new ProviderRegistry();
 const terminals = new TerminalManager();
 const sockets = new Set<WebSocket>();
 let cachedProviders: ProviderStatus[] = [];
@@ -90,6 +96,10 @@ function broadcast(event: ServerEvent): void {
   }
 }
 
+const workflows = new WorkflowEngine(store, registry, (workflow) => {
+  broadcast({ type: 'workflow:updated', workflow });
+});
+
 function makeSnapshot(): AppSnapshot {
   const snap = store.getSnapshot();
   return {
@@ -97,9 +107,12 @@ function makeSnapshot(): AppSnapshot {
     platform: `${process.platform}-${process.arch}`,
     hostname: os.hostname(),
     lanUrls: getLanUrls(PORT),
+    storage: snap.storage,
     projects: snap.projects,
     threads: snap.threads,
     messages: snap.messages,
+    approvals: snap.approvals,
+    workflows: snap.workflows,
     providers: cachedProviders,
     settings: snap.settings,
   };
@@ -126,6 +139,8 @@ async function seedDefaultProject(): Promise<void> {
     providerId: store.getSettings().defaultProvider,
     cwd: project.path,
     useWorktree: false,
+    permissionMode: 'supervised',
+    startupPhase: null,
     status: 'idle',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -133,15 +148,17 @@ async function seedDefaultProject(): Promise<void> {
   };
   store.upsertThread(thread);
 
-  const installedCount = cachedProviders.filter((p) => p.installed && !p.builtIn).length;
+  const installedNames = cachedProviders
+    .filter((p) => p.installed && !p.builtIn)
+    .map((p) => p.name);
   store.addMessage({
     id: crypto.randomUUID(),
     threadId: thread.id,
     role: 'system',
     content:
-      installedCount > 0
-        ? `Ready! Detected ${installedCount} external coding agent CLI(s) plus the built-in Local Shell runner. Pick a provider in the composer below or open Diff / Files / Terminal / Preview on the right.`
-        : 'Ready! No external coding agent CLIs were detected on PATH yet — you can run commands right away with the built-in Local Shell provider, or install Claude Code / Codex / OpenCode / Gemini CLI and click Rescan in Settings.',
+      installedNames.length > 0
+        ? `SQLite session store ready. Detected coding-agent CLIs: ${installedNames.join(', ')} + Local Shell (Supervised). Sensitive commands require approval before running.`
+        : 'SQLite session store ready. Run commands with Local Shell (Supervised) right away, or install Claude Code / Codex / Gemini CLI and click Rescan in Settings.',
     createdAt: new Date().toISOString(),
   });
 }
@@ -164,8 +181,6 @@ async function readBody(req: http.IncomingMessage): Promise<Record<string, unkno
   return JSON.parse(raw) as Record<string, unknown>;
 }
 
-const SESSION_COOKIE = 'codedock_session';
-
 function extractSessionToken(req: http.IncomingMessage, url: URL): string {
   const cookies = parseCookies(req.headers.cookie);
   if (cookies[SESSION_COOKIE]) return cookies[SESSION_COOKIE];
@@ -175,9 +190,7 @@ function extractSessionToken(req: http.IncomingMessage, url: URL): string {
   if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
     return authHeader.slice(7).trim();
   }
-  const qToken = url.searchParams.get('session');
-  if (qToken) return qToken;
-  return '';
+  return url.searchParams.get('session') ?? '';
 }
 
 function getAuthenticatedUser(req: http.IncomingMessage, url: URL): AuthUser | null {
@@ -190,18 +203,14 @@ function getAuthenticatedUser(req: http.IncomingMessage, url: URL): AuthUser | n
 }
 
 function setSessionCookie(res: http.ServerResponse, token: string): void {
-  const maxAge = 30 * 24 * 60 * 60;
   res.setHeader(
     'Set-Cookie',
-    `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`,
+    `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 24 * 60 * 60}`,
   );
 }
 
 function clearSessionCookie(res: http.ServerResponse): void {
-  res.setHeader(
-    'Set-Cookie',
-    `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
-  );
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
 }
 
 function isRemoteAllowed(req: http.IncomingMessage, url: URL): boolean {
@@ -214,11 +223,164 @@ function isRemoteAllowed(req: http.IncomingMessage, url: URL): boolean {
     remoteIp === '';
   if (isLocal) return true;
   if (!settings.allowRemoteAccess) return false;
-  const token =
-    req.headers['x-codedock-token'] ??
-    url.searchParams.get('token') ??
-    '';
+  const token = req.headers['x-codedock-token'] ?? url.searchParams.get('token') ?? '';
   return token === settings.remoteToken;
+}
+
+function executeTurn(thread: Thread, providerId: ProviderId, prompt: string, turnId: string): void {
+  const adapter = registry.getAdapter(providerId);
+  const providerStatus = registry.getStatus(providerId);
+
+  const autoTitle =
+    thread.title === 'New thread' || thread.title === 'Welcome thread'
+      ? prompt.slice(0, 48) + (prompt.length > 48 ? '…' : '')
+      : thread.title;
+
+  const assistantMsg: ThreadMessage = {
+    id: crypto.randomUUID(),
+    threadId: thread.id,
+    turnId,
+    role: 'assistant',
+    content: '',
+    providerId,
+    toolCalls: [],
+    createdAt: new Date().toISOString(),
+    streaming: true,
+  };
+  store.addMessage(assistantMsg);
+  broadcast({ type: 'message:added', message: assistantMsg });
+
+  const runningThread: Thread = {
+    ...thread,
+    title: autoTitle,
+    providerId,
+    status: 'running',
+    startupPhase: 'launch',
+    updatedAt: new Date().toISOString(),
+  };
+  store.upsertThread(runningThread);
+  broadcast({ type: 'thread:updated', thread: runningThread });
+
+  const toolCalls: ToolCallItem[] = [];
+  let lastErrorKind: ThreadMessage['errorKind'];
+
+  void adapter.send({
+    threadId: thread.id,
+    turnId,
+    cwd: thread.cwd,
+    prompt,
+    executablePath: providerStatus?.path,
+    providerSessionId: adapter.capabilities.resume ? thread.providerSessionId : undefined,
+    emit: (ev) => {
+      if (ev.type === 'startup_phase') {
+        const cur = store.getThread(thread.id);
+        if (cur && cur.startupPhase !== ev.phase) {
+          const updated = { ...cur, startupPhase: ev.phase, updatedAt: new Date().toISOString() };
+          store.upsertThread(updated);
+          broadcast({ type: 'thread:updated', thread: updated });
+        }
+        return;
+      }
+
+      if (ev.type === 'session_id') {
+        const cur = store.getThread(thread.id);
+        if (cur) {
+          const updated = { ...cur, providerSessionId: ev.providerSessionId };
+          store.upsertThread(updated);
+          broadcast({ type: 'thread:updated', thread: updated });
+        }
+        return;
+      }
+
+      if (ev.type === 'text_delta') {
+        store.updateMessage(thread.id, assistantMsg.id, (m) => ({
+          ...m,
+          content: m.content + ev.delta,
+        }));
+        broadcast({
+          type: 'message:chunk',
+          threadId: thread.id,
+          messageId: assistantMsg.id,
+          delta: ev.delta,
+        });
+        return;
+      }
+
+      if (ev.type === 'tool_call') {
+        const idx = toolCalls.findIndex((t) => t.id === ev.toolCall.id);
+        if (idx >= 0) toolCalls[idx] = ev.toolCall;
+        else toolCalls.push(ev.toolCall);
+        store.updateMessage(thread.id, assistantMsg.id, (m) => ({
+          ...m,
+          toolCalls: [...toolCalls],
+        }));
+        broadcast({
+          type: 'message:tool',
+          threadId: thread.id,
+          messageId: assistantMsg.id,
+          toolCall: ev.toolCall,
+        });
+        return;
+      }
+
+      if (ev.type === 'error') {
+        lastErrorKind = ev.kind;
+        store.updateMessage(thread.id, assistantMsg.id, (m) => ({
+          ...m,
+          errorKind: ev.kind,
+          content: m.content ? `${m.content}\n[${ev.kind}] ${ev.message}` : `[${ev.kind}] ${ev.message}`,
+        }));
+        return;
+      }
+
+      if (ev.type === 'done') {
+        // Settle any still-open tool calls cleanly on turn end / stop / error.
+        const settledTools = toolCalls.map((t) =>
+          t.status === 'running' ? { ...t, status: (ev.failed ? 'failed' : 'completed') as ToolCallItem['status'] } : t,
+        );
+        const finalMsg = store.updateMessage(thread.id, assistantMsg.id, (m) => ({
+          ...m,
+          content: m.content || (ev.failed ? 'Command exited with an error.' : '(completed with no output)'),
+          toolCalls: settledTools.length > 0 ? settledTools : m.toolCalls,
+          streaming: false,
+          exitCode: ev.exitCode,
+          durationMs: ev.durationMs,
+          error: ev.failed,
+          errorKind: lastErrorKind ?? m.errorKind,
+        }));
+        if (finalMsg) {
+          broadcast({ type: 'message:done', threadId: thread.id, message: finalMsg });
+        }
+
+        void (async () => {
+          const latestThread = store.getThread(thread.id);
+          if (!latestThread) return;
+          let checkpoints = latestThread.checkpoints;
+          if (store.getSettings().autoCheckpoints) {
+            const cp = await createCheckpointSnapshot(
+              latestThread.cwd,
+              latestThread.id,
+              turnId,
+              prompt.slice(0, 42),
+            );
+            if (cp) {
+              store.addCheckpoint(cp);
+              checkpoints = [cp, ...checkpoints].slice(0, 25);
+            }
+          }
+          const doneThread: Thread = {
+            ...latestThread,
+            status: ev.failed ? 'error' : 'idle',
+            startupPhase: null,
+            checkpoints,
+            updatedAt: new Date().toISOString(),
+          };
+          store.upsertThread(doneThread);
+          broadcast({ type: 'thread:updated', thread: doneThread });
+        })();
+      }
+    },
+  });
 }
 
 async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
@@ -231,14 +393,11 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   }
 
   try {
-    // Public auth endpoints
+    // Public auth routes
     if (method === 'GET' && p === '/api/auth/me') {
       const user = getAuthenticatedUser(req, url);
       if (!user) {
-        sendJson(res, 401, {
-          error: 'Not signed in.',
-          hasAccounts: store.getUsers().length > 0,
-        });
+        sendJson(res, 401, { error: 'Not signed in.', hasAccounts: store.getUsers().length > 0 });
         return;
       }
       sendJson(res, 200, { user, token: extractSessionToken(req, url) });
@@ -250,9 +409,9 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       const name = String(body.name ?? '').trim();
       const email = normalizeEmail(String(body.email ?? ''));
       const password = String(body.password ?? '');
-      const validationError = validateSignup(name, email, password);
-      if (validationError) {
-        sendJson(res, 400, { error: validationError });
+      const err = validateSignup(name, email, password);
+      if (err) {
+        sendJson(res, 400, { error: err });
         return;
       }
       if (store.findUserByEmail(email)) {
@@ -300,7 +459,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       return;
     }
 
-    // All workspace endpoints require an authenticated CodeDock account
+    // Protected workspace routes
     const currentUser = getAuthenticatedUser(req, url);
     if (!currentUser) {
       sendJson(res, 401, { error: 'Authentication required. Please sign in to your CodeDock account.' });
@@ -313,8 +472,22 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     }
 
     if (method === 'POST' && p === '/api/providers/rescan') {
-      cachedProviders = await detectProviders();
+      cachedProviders = await registry.detectAll();
       sendJson(res, 200, { providers: cachedProviders });
+      return;
+    }
+
+    if (method === 'GET' && p === '/api/mcp/config') {
+      const mcpPath = path.join(store.getDataDir(), 'mcp.json');
+      let servers: Record<string, unknown> = {};
+      if (fs.existsSync(mcpPath)) {
+        try {
+          servers = JSON.parse(fs.readFileSync(mcpPath, 'utf8')) as Record<string, unknown>;
+        } catch {
+          servers = {};
+        }
+      }
+      sendJson(res, 200, { path: mcpPath, servers });
       return;
     }
 
@@ -352,8 +525,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
 
     if (method === 'POST' && p === '/api/threads') {
       const body = await readBody(req);
-      const projectId = String(body.projectId ?? '');
-      const project = store.getProject(projectId);
+      const project = store.getProject(String(body.projectId ?? ''));
       if (!project) {
         sendJson(res, 404, { error: 'Project not found.' });
         return;
@@ -364,26 +536,22 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       let worktreeBranch: string | undefined;
 
       if (useWorktree) {
-        const wt = await createWorktree(
-          project.path,
-          path.join(store.getDataDir(), 'worktrees'),
-          id,
-        );
+        const wt = await createWorktree(project.path, path.join(store.getDataDir(), 'worktrees'), id);
         cwd = wt.cwd;
         worktreeBranch = wt.branch;
       }
 
-      const providerId = (String(body.providerId ?? store.getSettings().defaultProvider) as ProviderId);
-      const title = String(body.title ?? '').trim() || 'New thread';
       const now = new Date().toISOString();
       const thread: Thread = {
         id,
         projectId: project.id,
-        title,
-        providerId,
+        title: String(body.title ?? '').trim() || 'New thread',
+        providerId: String(body.providerId ?? store.getSettings().defaultProvider) as ProviderId,
         cwd,
         useWorktree,
         worktreeBranch,
+        permissionMode: 'supervised',
+        startupPhase: null,
         status: 'idle',
         createdAt: now,
         updatedAt: now,
@@ -418,7 +586,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
 
     if (threadMatch && method === 'DELETE') {
       const id = decodeURIComponent(threadMatch[1]);
-      runner.stop(id);
+      registry.stop(id);
       store.deleteThread(id);
       broadcast({ type: 'thread:deleted', threadId: id });
       sendJson(res, 200, { ok: true });
@@ -435,22 +603,24 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       }
       const body = await readBody(req);
       const prompt = String(body.prompt ?? '').trim();
+      const clientRequestId = typeof body.clientRequestId === 'string' ? body.clientRequestId.trim() : '';
       if (!prompt) {
         sendJson(res, 400, { error: 'Prompt cannot be empty.' });
         return;
       }
 
-      const providerId = (typeof body.providerId === 'string'
-        ? body.providerId
-        : thread.providerId) as ProviderId;
-      const provider = cachedProviders.find((pr) => pr.id === providerId);
+      // Idempotent receipt guard: prevent duplicate execution on reconnect/retry.
+      if (clientRequestId) {
+        const prior = store.getReceipt(clientRequestId);
+        if (prior) {
+          sendJson(res, 200, { ...prior, deduplicated: true });
+          return;
+        }
+      }
+
+      const providerId = (typeof body.providerId === 'string' ? body.providerId : thread.providerId) as ProviderId;
       const turnId = crypto.randomUUID();
       const now = new Date().toISOString();
-
-      const autoTitle =
-        thread.title === 'New thread' || thread.title === 'Welcome thread'
-          ? prompt.slice(0, 48) + (prompt.length > 48 ? '…' : '')
-          : thread.title;
 
       const userMsg: ThreadMessage = {
         id: crypto.randomUUID(),
@@ -464,98 +634,53 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       store.addMessage(userMsg);
       broadcast({ type: 'message:added', message: userMsg });
 
-      const assistantMsg: ThreadMessage = {
-        id: crypto.randomUUID(),
-        threadId: thread.id,
-        turnId,
-        role: 'assistant',
-        content: '',
-        providerId,
-        createdAt: new Date().toISOString(),
-        streaming: true,
-      };
-      store.addMessage(assistantMsg);
-      broadcast({ type: 'message:added', message: assistantMsg });
-
-      const runningThread: Thread = {
-        ...thread,
-        title: autoTitle,
-        providerId,
-        status: 'running',
-        updatedAt: now,
-      };
-      store.upsertThread(runningThread);
-      broadcast({ type: 'thread:updated', thread: runningThread });
-
-      sendJson(res, 200, { ok: true, turnId });
-
-      runner.run({
-        threadId: thread.id,
-        providerId,
-        providerPath: provider?.path,
-        cwd: thread.cwd,
-        prompt,
-        onChunk: (delta) => {
-          store.updateMessage(thread.id, assistantMsg.id, (m) => ({
-            ...m,
-            content: m.content + delta,
-          }));
-          broadcast({
-            type: 'message:chunk',
+      // Sensitive command approval gate for Local Shell turns.
+      if (providerId === 'local-shell') {
+        const safety = checkCommandSafety(prompt);
+        if (safety.sensitive) {
+          const approval: ApprovalRequest = {
+            id: crypto.randomUUID(),
             threadId: thread.id,
-            messageId: assistantMsg.id,
-            delta,
-          });
-        },
-        onExit: async (code, durationMs, failed) => {
-          const finalMsg = store.updateMessage(thread.id, assistantMsg.id, (m) => ({
-            ...m,
-            content: m.content || (failed ? 'Command exited with an error.' : '(completed with no output)'),
-            streaming: false,
-            exitCode: code,
-            durationMs,
-            error: failed,
-          }));
-          if (finalMsg) {
-            broadcast({ type: 'message:done', threadId: thread.id, message: finalMsg });
-          }
-
-          const latestThread = store.getThread(thread.id);
-          if (!latestThread) return;
-
-          let checkpoints = latestThread.checkpoints;
-          if (store.getSettings().autoCheckpoints) {
-            const cp = await createCheckpointSnapshot(
-              latestThread.cwd,
-              latestThread.id,
-              turnId,
-              prompt.slice(0, 42),
-            );
-            if (cp) {
-              checkpoints = [cp, ...checkpoints].slice(0, 20);
-            }
-          }
-
-          const doneThread: Thread = {
-            ...latestThread,
-            status: failed ? 'error' : 'idle',
-            checkpoints,
-            updatedAt: new Date().toISOString(),
+            source: 'agent',
+            title: 'Approval required: sensitive command',
+            detail: safety.reason ?? 'Potentially destructive shell command.',
+            command: prompt,
+            cwd: thread.cwd,
+            providerId,
+            status: 'pending',
+            createdAt: now,
           };
-          store.upsertThread(doneThread);
-          broadcast({ type: 'thread:updated', thread: doneThread });
-        },
-      });
+          store.upsertApproval(approval);
+          const waitingThread = { ...thread, status: 'waiting_approval' as const, updatedAt: now };
+          store.upsertThread(waitingThread);
+          broadcast({ type: 'thread:updated', thread: waitingThread });
+          broadcast({ type: 'approval:updated', approval });
+          const resp = { ok: true, turnId, approvalRequired: true, approvalId: approval.id };
+          if (clientRequestId) store.saveReceipt(clientRequestId, 'thread.send', resp);
+          sendJson(res, 200, resp);
+          return;
+        }
+      }
+
+      const resp = { ok: true, turnId, approvalRequired: false };
+      if (clientRequestId) store.saveReceipt(clientRequestId, 'thread.send', resp);
+      sendJson(res, 200, resp);
+      executeTurn(thread, providerId, prompt, turnId);
       return;
     }
 
     const stopMatch = p.match(/^\/api\/threads\/([^/]+)\/stop$/);
     if (stopMatch && method === 'POST') {
       const id = decodeURIComponent(stopMatch[1]);
-      const stopped = runner.stop(id);
+      const stopped = registry.stop(id);
       const thread = store.getThread(id);
-      if (thread && thread.status === 'running') {
-        const next: Thread = { ...thread, status: 'idle', updatedAt: new Date().toISOString() };
+      if (thread && (thread.status === 'running' || thread.status === 'waiting_approval')) {
+        const next: Thread = {
+          ...thread,
+          status: 'idle',
+          startupPhase: null,
+          updatedAt: new Date().toISOString(),
+        };
         store.upsertThread(next);
         broadcast({ type: 'thread:updated', thread: next });
       }
@@ -567,64 +692,198 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     if (restoreMatch && method === 'POST') {
       const id = decodeURIComponent(restoreMatch[1]);
       const cpId = decodeURIComponent(restoreMatch[2]);
+      const body = await readBody(req);
       const thread = store.getThread(id);
       const cp = thread?.checkpoints.find((c) => c.id === cpId);
       if (!thread || !cp || !cp.gitRef) {
         sendJson(res, 404, { error: 'Checkpoint not found.' });
         return;
       }
+      const adapter = registry.getAdapter(thread.providerId);
+      // Match architecture invariant: never silently touch files if provider cannot roll back conversation.
+      if (!adapter.capabilities.rollbackConversation && !body.filesOnly) {
+        sendJson(res, 409, {
+          error: `${adapter.name} does not support native conversation rollback. Confirm files-only restore to check out snapshot files without altering provider history.`,
+          requiresFilesOnlyConfirmation: true,
+        });
+        return;
+      }
       await restoreCheckpoint(thread.cwd, cp.gitRef);
-      sendJson(res, 200, { ok: true });
+      sendJson(res, 200, { ok: true, filesOnly: !adapter.capabilities.rollbackConversation });
       return;
     }
 
+    // Approvals
+    const approvalDecideMatch = p.match(/^\/api\/approvals\/([^/]+)\/decide$/);
+    if (approvalDecideMatch && method === 'POST') {
+      const id = decodeURIComponent(approvalDecideMatch[1]);
+      const approval = store.getApproval(id);
+      if (!approval || approval.status !== 'pending') {
+        sendJson(res, 404, { error: 'Pending approval not found.' });
+        return;
+      }
+      const body = await readBody(req);
+      const approved = Boolean(body.approved);
+      const resolved: ApprovalRequest = {
+        ...approval,
+        status: approved ? 'approved' : 'denied',
+        resolvedAt: new Date().toISOString(),
+      };
+      store.upsertApproval(resolved);
+      broadcast({ type: 'approval:updated', approval: resolved });
+
+      if (approval.source === 'agent' && approval.threadId) {
+        const thread = store.getThread(approval.threadId);
+        if (thread) {
+          if (approved) {
+            executeTurn(thread, approval.providerId ?? thread.providerId, approval.command, crypto.randomUUID());
+          } else {
+            const idleThread = { ...thread, status: 'idle' as const, updatedAt: new Date().toISOString() };
+            store.upsertThread(idleThread);
+            broadcast({ type: 'thread:updated', thread: idleThread });
+            const deniedMsg: ThreadMessage = {
+              id: crypto.randomUUID(),
+              threadId: thread.id,
+              role: 'system',
+              content: `Denied execution of sensitive command: ${approval.command}`,
+              createdAt: new Date().toISOString(),
+            };
+            store.addMessage(deniedMsg);
+            broadcast({ type: 'message:added', message: deniedMsg });
+          }
+        }
+      } else if (approval.source === 'terminal') {
+        const sessionId = approval.threadId ?? 'global';
+        if (approved) {
+          terminals.runCommand({
+            sessionId,
+            cwd: approval.cwd,
+            command: approval.command,
+            onOutput: (stream, text) => broadcast({ type: 'terminal:output', sessionId, stream, text }),
+            onExit: (exitCode) => broadcast({ type: 'terminal:exit', sessionId, exitCode }),
+          });
+        } else {
+          broadcast({
+            type: 'terminal:output',
+            sessionId,
+            stream: 'system',
+            text: `[denied] Command blocked by user: ${approval.command}\n`,
+          });
+          broadcast({ type: 'terminal:exit', sessionId, exitCode: 1 });
+        }
+      }
+
+      sendJson(res, 200, { approval: resolved });
+      return;
+    }
+
+    // Durable Multi-Agent Workflows
+    if (method === 'POST' && p === '/api/workflows') {
+      const body = await readBody(req);
+      const project = store.getProject(String(body.projectId ?? '')) ?? store.getProjects()[0];
+      if (!project) {
+        sendJson(res, 404, { error: 'No project available.' });
+        return;
+      }
+      const goal = String(body.goal ?? '').trim();
+      if (!goal) {
+        sendJson(res, 400, { error: 'Workflow goal is required.' });
+        return;
+      }
+      const defaultProv = store.getSettings().defaultProvider;
+      const wf = workflows.create({
+        projectId: project.id,
+        cwd: String(body.cwd ?? project.path),
+        title: String(body.title ?? '').trim() || goal.slice(0, 48),
+        goal,
+        planProvider: (body.planProvider as ProviderId) ?? defaultProv,
+        codeProvider: (body.codeProvider as ProviderId) ?? defaultProv,
+        testProvider: (body.testProvider as ProviderId) ?? defaultProv,
+      });
+      sendJson(res, 201, { workflow: wf });
+      return;
+    }
+
+    const wfActionMatch = p.match(/^\/api\/workflows\/([^/]+)\/(cancel|approve|retry)$/);
+    if (wfActionMatch && method === 'POST') {
+      const wfId = decodeURIComponent(wfActionMatch[1]);
+      const action = wfActionMatch[2];
+      const body = await readBody(req);
+      let updated;
+      if (action === 'cancel') updated = workflows.cancel(wfId);
+      else if (action === 'approve') updated = workflows.decideApproval(wfId, body.approved !== false);
+      else updated = workflows.retry(wfId);
+
+      if (!updated) {
+        sendJson(res, 404, { error: 'Workflow not found.' });
+        return;
+      }
+      sendJson(res, 200, { workflow: updated });
+      return;
+    }
+
+    // Git / Files / Terminal
     if (method === 'GET' && p === '/api/git/status') {
-      const cwd = url.searchParams.get('cwd') ?? '';
-      sendJson(res, 200, await getGitStatus(cwd));
+      sendJson(res, 200, await getGitStatus(url.searchParams.get('cwd') ?? ''));
       return;
     }
-
     if (method === 'GET' && p === '/api/git/diff') {
-      const cwd = url.searchParams.get('cwd') ?? '';
-      const file = url.searchParams.get('file') ?? undefined;
-      sendJson(res, 200, { diff: await getGitDiff(cwd, file) });
+      sendJson(res, 200, {
+        diff: await getGitDiff(url.searchParams.get('cwd') ?? '', url.searchParams.get('file') ?? undefined),
+      });
       return;
     }
-
     if (method === 'POST' && p === '/api/git/commit') {
       const body = await readBody(req);
-      const result = await commitAll(String(body.cwd ?? ''), String(body.message ?? ''));
-      sendJson(res, 200, result);
+      sendJson(res, 200, await commitAll(String(body.cwd ?? ''), String(body.message ?? '')));
       return;
     }
-
     if (method === 'POST' && p === '/api/git/revert') {
       const body = await readBody(req);
       await revertFile(String(body.cwd ?? ''), String(body.file ?? ''));
       sendJson(res, 200, { ok: true });
       return;
     }
-
     if (method === 'GET' && p === '/api/files/list') {
-      const cwd = url.searchParams.get('cwd') ?? '';
-      const rel = url.searchParams.get('path') ?? '';
-      sendJson(res, 200, { entries: listDirectory(cwd, rel) });
+      sendJson(res, 200, {
+        entries: listDirectory(url.searchParams.get('cwd') ?? '', url.searchParams.get('path') ?? ''),
+      });
       return;
     }
-
     if (method === 'GET' && p === '/api/files/read') {
-      const cwd = url.searchParams.get('cwd') ?? '';
-      const rel = url.searchParams.get('path') ?? '';
-      sendJson(res, 200, readWorkspaceFile(cwd, rel));
+      sendJson(res, 200, readWorkspaceFile(url.searchParams.get('cwd') ?? '', url.searchParams.get('path') ?? ''));
       return;
     }
-
     if (method === 'POST' && p === '/api/terminal/run') {
       const body = await readBody(req);
       const sessionId = String(body.sessionId ?? 'default');
       const cwd = String(body.cwd ?? process.cwd());
       const command = String(body.command ?? '');
-      sendJson(res, 200, { ok: true });
+      const safety = checkCommandSafety(command);
+      if (safety.sensitive) {
+        const approval: ApprovalRequest = {
+          id: crypto.randomUUID(),
+          threadId: sessionId,
+          source: 'terminal',
+          title: 'Approval required: sensitive terminal command',
+          detail: safety.reason ?? 'Potentially destructive command.',
+          command,
+          cwd,
+          status: 'pending',
+          createdAt: new Date().toISOString(),
+        };
+        store.upsertApproval(approval);
+        broadcast({ type: 'approval:updated', approval });
+        broadcast({
+          type: 'terminal:output',
+          sessionId,
+          stream: 'system',
+          text: `[approval required] ${safety.reason} — confirm in the approval banner to run.\n`,
+        });
+        sendJson(res, 200, { ok: true, approvalRequired: true, approvalId: approval.id });
+        return;
+      }
+      sendJson(res, 200, { ok: true, approvalRequired: false });
       terminals.runCommand({
         sessionId,
         cwd,
@@ -634,14 +893,11 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       });
       return;
     }
-
     if (method === 'POST' && p === '/api/terminal/kill') {
       const body = await readBody(req);
-      const sessionId = String(body.sessionId ?? 'default');
-      sendJson(res, 200, { killed: terminals.kill(sessionId) });
+      sendJson(res, 200, { killed: terminals.kill(String(body.sessionId ?? 'default')) });
       return;
     }
-
     if (method === 'PATCH' && p === '/api/settings') {
       const body = await readBody(req);
       const allowed: Partial<AppSettings> = {};
@@ -658,8 +914,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
 
     sendJson(res, 404, { error: `Unknown API route: ${method} ${p}` });
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    sendJson(res, 500, { error: message });
+    sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
   }
 }
 
@@ -679,14 +934,12 @@ function serveStatic(req: http.IncomingMessage, res: http.ServerResponse, url: U
     targetPath = path.join(DIST_DIR, 'index.html');
   }
   const ext = path.extname(targetPath).toLowerCase();
-  res.writeHead(200, {
-    'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream',
-  });
+  res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream' });
   fs.createReadStream(targetPath).pipe(res);
 }
 
 async function main(): Promise<void> {
-  cachedProviders = await detectProviders();
+  cachedProviders = await registry.detectAll();
   await seedDefaultProject();
 
   const server = http.createServer((req, res) => {
@@ -712,11 +965,13 @@ async function main(): Promise<void> {
 
   const bindHost = process.env.HOST ?? '127.0.0.1';
   server.listen(PORT, bindHost, () => {
-    console.log(`CodeDock server listening on http://${bindHost}:${PORT}`);
+    console.log(
+      `CodeDock v${APP_VERSION} (SQLite) listening on http://${bindHost}:${PORT} | db=${store.getStorageInfo().path}`,
+    );
   });
 
   const shutdown = () => {
-    store.flush();
+    store.close();
     process.exit(0);
   };
   process.on('SIGINT', shutdown);

@@ -26,11 +26,21 @@ All releases: [github.com/kannanekkanti-glitch/codedock/releases](https://github
 - **Diff review, checkpoints & commits** — Live `git status` and unified diffs, file revert, hidden Git ref checkpoints, and one-click commits.
 - **Built-in tools** — File explorer & code viewer, interactive streaming terminal, browser preview, and voice input.
 
+## Architecture (`v0.2.0`)
+
+- **Storage (`server/db.ts`):** Built-in Node.js **SQLite** (`node:sqlite`, WAL mode) with relational tables for `users`, `sessions`, `projects`, `threads`, `messages`, `checkpoints`, `approvals`, `workflows`, `workflow_steps`, and idempotent `command_receipts`. Includes **automatic crash recovery** on startup (settles stuck `running` threads, streaming messages, pending approvals, and interrupted workflow steps).
+- **Common Provider Interface (`server/providers/`):** Shared `ProviderAdapter` contract declaring honest capabilities (`streaming`, `resume`, `cancel`, `approvals`, `acpJsonRpc`, `rollbackConversation`, `toolCalls`). Includes passive CLI detection, Claude Code `stream-json` parsing + `--resume`, classified errors (`usage_limit` / `auth_required` / `process_error`), and a strict **generic JSON-RPC 2.0 / ACP stdio adapter** (`CODEDOCK_ACP_CMD`).
+- **Safety & Approvals (`server/safety.ts`):** Destructive commands (`rm -rf`, `git reset --hard`, `git push --force`, `Remove-Item -Recurse`, `sudo`, etc.) pause execution until explicitly approved (**Allow once / Deny**). Checkpoint rollback refuses to silently touch files when a provider lacks native conversation rollback.
+- **Durable Multi-Agent Workflows (`server/workflows.ts`):** **Plan → Code → Test → User Approval** pipeline persisted step-by-step in SQLite with real **Retry**, **Cancel**, and **Approve / Reject** controls.
+- **Hardened Electron Shell (`electron/`):** Isolated renderer (`contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`), navigation guard, and narrow IPC (`getVersion`, `selectProjectFolder`, `openExternal`).
+- **Tests:** Run `npm test` to execute the Node test suite (`tests/core.test.ts`).
+
 ## Build from Source
 
 ```bash
 npm install
 npm run build
+npm test
 npm start          # http://127.0.0.1:4317
 ```
 

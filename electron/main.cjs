@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const http = require('node:http');
@@ -10,7 +10,7 @@ let serverProcess = null;
 function waitForServer(url, retries = 40) {
   return new Promise((resolve, reject) => {
     const attempt = (left) => {
-      const req = http.get(`${url}/api/snapshot`, (res) => {
+      const req = http.get(`${url}/api/auth/me`, (res) => {
         res.resume();
         resolve();
       });
@@ -31,10 +31,28 @@ function startEmbeddedServer() {
   });
 }
 
+// Narrow, validated IPC surface (no raw shell or fs access exposed to renderer).
+ipcMain.handle('codedock:getVersion', () => app.getVersion());
+ipcMain.handle('codedock:selectProjectFolder', async (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const result = await dialog.showOpenDialog(win, {
+    title: 'Select Approved Project Folder',
+    properties: ['openDirectory'],
+  });
+  if (result.canceled || !result.filePaths[0]) return null;
+  return result.filePaths[0];
+});
+ipcMain.handle('codedock:openExternal', async (_event, targetUrl) => {
+  if (typeof targetUrl !== 'string') return false;
+  if (!/^https?:\/\//i.test(targetUrl)) return false;
+  await shell.openExternal(targetUrl);
+  return true;
+});
+
 async function createWindow() {
   const win = new BrowserWindow({
-    width: 1360,
-    height: 860,
+    width: 1380,
+    height: 880,
     minWidth: 960,
     minHeight: 620,
     backgroundColor: '#09090b',
@@ -44,11 +62,20 @@ async function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
     },
   });
 
+  // Block unexpected navigations outside the local origin.
+  win.webContents.on('will-navigate', (event, navUrl) => {
+    if (!navUrl.startsWith(SERVER_URL)) {
+      event.preventDefault();
+      if (/^https?:\/\//i.test(navUrl)) shell.openExternal(navUrl);
+    }
+  });
+
   win.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
 

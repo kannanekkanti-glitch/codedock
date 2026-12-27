@@ -1,6 +1,7 @@
 import type {
   AppSettings,
   AppSnapshot,
+  ApprovalRequest,
   AuthSessionResponse,
   FileEntry,
   GitStatusSummary,
@@ -9,6 +10,7 @@ import type {
   ProviderStatus,
   ServerEvent,
   Thread,
+  Workflow,
 } from './types';
 
 function getToken(): string {
@@ -102,22 +104,68 @@ export const api = {
   deleteThread: (id: string) =>
     request<{ ok: boolean }>(`/api/threads/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  sendPrompt: (threadId: string, prompt: string, providerId: ProviderId) =>
-    request<{ ok: boolean; turnId: string }>(`/api/threads/${encodeURIComponent(threadId)}/send`, {
-      method: 'POST',
-      body: JSON.stringify({ prompt, providerId }),
-    }),
+  sendPrompt: (threadId: string, prompt: string, providerId: ProviderId, clientRequestId?: string) =>
+    request<{ ok: boolean; turnId: string; approvalRequired?: boolean; deduplicated?: boolean }>(
+      `/api/threads/${encodeURIComponent(threadId)}/send`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          prompt,
+          providerId,
+          clientRequestId: clientRequestId ?? crypto.randomUUID(),
+        }),
+      },
+    ),
 
   stopThread: (threadId: string) =>
     request<{ stopped: boolean }>(`/api/threads/${encodeURIComponent(threadId)}/stop`, {
       method: 'POST',
     }),
 
-  restoreCheckpoint: (threadId: string, checkpointId: string) =>
-    request<{ ok: boolean }>(
+  restoreCheckpoint: (threadId: string, checkpointId: string, filesOnly = false) =>
+    request<{ ok: boolean; filesOnly?: boolean }>(
       `/api/threads/${encodeURIComponent(threadId)}/checkpoints/${encodeURIComponent(checkpointId)}/restore`,
-      { method: 'POST' },
+      { method: 'POST', body: JSON.stringify({ filesOnly }) },
     ),
+
+  decideApproval: (approvalId: string, approved: boolean) =>
+    request<{ approval: ApprovalRequest }>(
+      `/api/approvals/${encodeURIComponent(approvalId)}/decide`,
+      { method: 'POST', body: JSON.stringify({ approved }) },
+    ),
+
+  createWorkflow: (payload: {
+    projectId: string;
+    cwd: string;
+    title?: string;
+    goal: string;
+    planProvider: ProviderId;
+    codeProvider: ProviderId;
+    testProvider: ProviderId;
+  }) =>
+    request<{ workflow: Workflow }>('/api/workflows', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  cancelWorkflow: (id: string) =>
+    request<{ workflow: Workflow }>(`/api/workflows/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+    }),
+
+  approveWorkflow: (id: string, approved: boolean) =>
+    request<{ workflow: Workflow }>(`/api/workflows/${encodeURIComponent(id)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ approved }),
+    }),
+
+  retryWorkflow: (id: string) =>
+    request<{ workflow: Workflow }>(`/api/workflows/${encodeURIComponent(id)}/retry`, {
+      method: 'POST',
+    }),
+
+  getMcpConfig: () =>
+    request<{ path: string; servers: Record<string, unknown> }>('/api/mcp/config'),
 
   getGitStatus: (cwd: string) =>
     request<GitStatusSummary>(`/api/git/status?cwd=${encodeURIComponent(cwd)}`),

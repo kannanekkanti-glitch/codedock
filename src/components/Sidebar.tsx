@@ -106,7 +106,15 @@ export function Sidebar({
             Projects
           </span>
           <button
-            onClick={() => {
+            onClick={async () => {
+              const bridge = (window as unknown as { codedock?: { selectProjectFolder?: () => Promise<string | null> } }).codedock;
+              if (bridge?.selectProjectFolder) {
+                const selected = await bridge.selectProjectFolder();
+                if (selected) {
+                  await onAddProject(selected);
+                  return;
+                }
+              }
               setAddingProject((v) => !v);
               setProjectError('');
             }}

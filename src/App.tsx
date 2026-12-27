@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { FileCode2, GitCompareArrows, Globe, TerminalSquare } from 'lucide-react';
+import { FileCode2, GitCompareArrows, Globe, TerminalSquare, Workflow as WorkflowIcon } from 'lucide-react';
 import { api, connectEvents, setSessionToken } from './api';
 import { cloudAuth } from './cloudAuth';
 import { DEMO_SNAPSHOT } from './demo';
@@ -11,6 +11,7 @@ import { DiffPanel } from './components/DiffPanel';
 import { FilesPanel } from './components/FilesPanel';
 import { TerminalPanel, type TerminalChunk } from './components/TerminalPanel';
 import { PreviewPanel } from './components/PreviewPanel';
+import { WorkflowsPanel } from './components/WorkflowsPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { NewThreadModal } from './components/NewThreadModal';
 import type {
@@ -22,7 +23,7 @@ import type {
   ThreadMessage,
 } from './types';
 
-type RightTab = 'diff' | 'files' | 'terminal' | 'preview';
+type RightTab = 'diff' | 'files' | 'terminal' | 'preview' | 'workflows';
 
 export function App() {
   const [authReady, setAuthReady] = useState(false);
@@ -192,6 +193,43 @@ export function App() {
               },
             };
           }
+          case 'message:tool': {
+            const list = prev.messages[event.threadId] ?? [];
+            return {
+              ...prev,
+              messages: {
+                ...prev.messages,
+                [event.threadId]: list.map((m) => {
+                  if (m.id !== event.messageId) return m;
+                  const existing = m.toolCalls ?? [];
+                  const idx = existing.findIndex((tc) => tc.id === event.toolCall.id);
+                  const nextTools =
+                    idx >= 0
+                      ? existing.map((tc, i) => (i === idx ? event.toolCall : tc))
+                      : [...existing, event.toolCall];
+                  return { ...m, toolCalls: nextTools };
+                }),
+              },
+            };
+          }
+          case 'approval:updated': {
+            const exists = prev.approvals.some((a) => a.id === event.approval.id);
+            return {
+              ...prev,
+              approvals: exists
+                ? prev.approvals.map((a) => (a.id === event.approval.id ? event.approval : a))
+                : [event.approval, ...prev.approvals],
+            };
+          }
+          case 'workflow:updated': {
+            const exists = prev.workflows.some((w) => w.id === event.workflow.id);
+            return {
+              ...prev,
+              workflows: exists
+                ? prev.workflows.map((w) => (w.id === event.workflow.id ? event.workflow : w))
+                : [event.workflow, ...prev.workflows],
+            };
+          }
           case 'settings:updated':
             return { ...prev, settings: event.settings };
           default:
@@ -350,6 +388,7 @@ export function App() {
       <ChatPanel
         thread={activeThread}
         messages={activeMessages}
+        approvals={snapshot.approvals}
         providers={snapshot.providers}
         projectName={activeProject?.name}
         rightPanelOpen={rightPanelOpen}
@@ -412,22 +451,27 @@ export function App() {
           }
           void api.updateThread(activeThread.id, { providerId });
         }}
-        onRestoreCheckpoint={async (cpId) => {
+        onRestoreCheckpoint={async (cpId, filesOnly) => {
           if (!activeThread || demoMode) return;
-          await api.restoreCheckpoint(activeThread.id, cpId);
+          await api.restoreCheckpoint(activeThread.id, cpId, filesOnly);
           setDiffRefresh((n) => n + 1);
+        }}
+        onDecideApproval={async (approvalId, approved) => {
+          if (demoMode) return;
+          await api.decideApproval(approvalId, approved);
         }}
       />
 
       {rightPanelOpen && (
-        <aside className="flex h-full w-[400px] shrink-0 flex-col border-l border-zinc-200 bg-white dark:border-zinc-800/80 dark:bg-zinc-950">
-          <div className="flex h-12 shrink-0 items-center gap-1 border-b border-zinc-200 px-2 dark:border-zinc-800/80">
+        <aside className="flex h-full w-[420px] shrink-0 flex-col border-l border-zinc-200 bg-white dark:border-zinc-800/80 dark:bg-zinc-950">
+          <div className="flex h-12 shrink-0 items-center gap-0.5 border-b border-zinc-200 px-1.5 dark:border-zinc-800/80">
             {(
               [
                 { id: 'diff', label: 'Diff', icon: GitCompareArrows },
                 { id: 'files', label: 'Files', icon: FileCode2 },
-                { id: 'terminal', label: 'Terminal', icon: TerminalSquare },
-                { id: 'preview', label: 'Preview', icon: Globe },
+                { id: 'terminal', label: 'Shell', icon: TerminalSquare },
+                { id: 'preview', label: 'Web', icon: Globe },
+                { id: 'workflows', label: 'Flows', icon: WorkflowIcon },
               ] as const
             ).map((tab) => {
               const Icon = tab.icon;
@@ -465,6 +509,27 @@ export function App() {
               />
             )}
             {rightTab === 'preview' && <PreviewPanel />}
+            {rightTab === 'workflows' && (
+              <WorkflowsPanel
+                projectId={activeProject?.id ?? ''}
+                cwd={activeCwd}
+                providers={snapshot.providers}
+                workflows={snapshot.workflows}
+                demoMode={demoMode}
+                onCreate={async (payload) => {
+                  await api.createWorkflow(payload);
+                }}
+                onCancel={async (id) => {
+                  await api.cancelWorkflow(id);
+                }}
+                onApprove={async (id, approved) => {
+                  await api.approveWorkflow(id, approved);
+                }}
+                onRetry={async (id) => {
+                  await api.retryWorkflow(id);
+                }}
+              />
+            )}
           </div>
         </aside>
       )}
@@ -489,6 +554,7 @@ export function App() {
           version={snapshot.version}
           platform={snapshot.platform}
           lanUrls={snapshot.lanUrls}
+          storage={snapshot.storage}
           settings={snapshot.settings}
           providers={snapshot.providers}
           user={user}
